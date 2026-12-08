@@ -1,0 +1,47 @@
+{
+  "bindings": [
+    {
+      "provider": "inventory",
+      "tenant": "client-a",
+      "edge": "ZONE01",
+      "base_url": "https://inventory.example.invalid",
+      "credential_file": "/run/kubbiai-integrations/inventory.json"
+    },
+    {
+      "provider": "cloudflare",
+      "tenant": "client-a",
+      "edge": "ZONE01",
+      "base_url": "https://api.cloudflare.com/client/v4",
+      "credential_file": "/run/kubbiai-integrations/cloudflare.json"
+    },
+    {
+      "provider": "elasticsearch",
+      "tenant": "client-a",
+      "edge": "ZONE01",
+      "base_url": "https://elasticsearch.example.invalid:9200",
+      "credential_file": "/run/kubbiai-integrations/elasticsearch.json",
+      "indices": [
+        "client-a-logs"
+      ],
+      "tenant_field": "labels.tenant_id",
+      "tenant_value": "client-a",
+      "edge_field": "labels.edge",
+      "edge_value": "ZONE01",
+      "host_field": "host.name"
+    },
+    {
+      "provider": "kibana",
+      "tenant": "client-a",
+      "edge": "ZONE01",
+      "base_url": "https://kibana.example.invalid:5601",
+      "credential_file": "/run/kubbiai-integrations/kibana.json",
+      "space": "client-a",
+      "scope_tag": "client-a:ZONE01",
+      "tenant_field": "labels.tenant_id",
+      "tenant_value": "client-a",
+      "edge_field": "labels.edge",
+      "edge_value": "ZONE01",
+      "host_field": "host.name"
+    }
+  ]
+}

@@ -1,0 +1,173 @@
+# KubbiAI warm sandbox pool for AI code execution: pre-started sandboxes allow jobs to launch
+# in well under a second instead of waiting for a cold pod. Requires `agent-sandbox`
+# (sigs.k8s.io/agent-sandbox) with extensions (SandboxTemplate, SandboxWarmPool, SandboxClaim)
+# and a CNI that enforces NetworkPolicy.
+#
+# Apply after `pool.yaml`, then add `--warm-pool=code-sandbox` to the runner Deployment args
+# (keep `--image` aligned with the SandboxTemplate image below).
+#
+# Each warm pod runs `kubbi sandbox-server`: it accepts ONE job from a runner, executes it, and
+# refuses all subsequent requests; the runner immediately deletes the claim and the controller
+# replenishes the pool with a fresh pod. Jobs requesting a different approved image fall back to
+# cold pods (`pool.yaml`) until the template image is updated.
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxTemplate
+metadata:
+  name: code-sandbox
+  namespace: kubbiai-jobs
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+spec:
+  # Enforce our own deny-all policies below; Managed mode without rules would allow egress.
+  networkPolicyManagement: Unmanaged
+  podTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/name: code-sandbox
+        app.kubernetes.io/part-of: kubbiai
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 0
+      # runtimeClassName: gvisor
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sandbox
+          image: ghcr.io/kubbispace/kubbiai-sandbox:0.1.0 # built from Dockerfile.sandbox (includes `kubbi` CLI)
+          command: [/usr/local/bin/kubbi, sandbox-server, --listen=:8888]
+          ports:
+            - name: job
+              containerPort: 8888
+              protocol: TCP
+          env:
+            - name: TMPDIR
+              value: /work
+            - name: HOME
+              value: /tmp
+            - name: MPLCONFIGDIR
+              value: /tmp
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: job
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            privileged: false
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: "1"
+              memory: 512Mi
+              ephemeral-storage: 256Mi
+          volumeMounts:
+            - name: work
+              mountPath: /work
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: work
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+---
+# Pre-warmed sandboxes kept ready (counted against the `kubbiai-jobs` ResourceQuota in pool.yaml).
+apiVersion: extensions.agents.x-k8s.io/v1beta1
+kind: SandboxWarmPool
+metadata:
+  name: code-sandbox
+  namespace: kubbiai-jobs
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+spec:
+  replicas: 4
+  sandboxTemplateRef:
+    name: code-sandbox
+---
+# The deny-all policy in pool.yaml still blocks all egress; this only allows runners to submit jobs.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: code-sandbox-from-runners
+  namespace: kubbiai-jobs
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: code-sandbox
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kubbiai
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: code-runner
+      ports:
+        - protocol: TCP
+          port: 8888
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: code-runner-to-sandboxes
+  namespace: kubbiai
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: code-runner
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kubbiai-jobs
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: code-sandbox
+      ports:
+        - protocol: TCP
+          port: 8888
+---
+# Minimal RBAC to claim and delete warm sandboxes inside `kubbiai-jobs`.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: code-runner-warm-pool
+  namespace: kubbiai-jobs
+rules:
+  - apiGroups: [extensions.agents.x-k8s.io]
+    resources: [sandboxclaims]
+    verbs: [create, get, delete, deletecollection]
+  - apiGroups: [extensions.agents.x-k8s.io]
+    resources: [sandboxwarmpools]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: code-runner-warm-pool
+  namespace: kubbiai-jobs
+subjects:
+  - kind: ServiceAccount
+    name: code-runner
+    namespace: kubbiai
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: code-runner-warm-pool

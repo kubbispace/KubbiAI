@@ -1,0 +1,187 @@
+{{- if eq .Values.runtimeEngine "pi" }}
+{{- $root := . }}
+{{- $pools := dict }}
+{{- range .Values.piPools }}
+{{- if hasKey $pools .id }}{{ fail "duplicate Pi pool" }}{{ end }}
+{{- $_ := set $pools .id true }}
+{{- end }}
+{{- range .Values.workspaces }}
+{{- if not (hasKey $pools .isolationGroup) }}{{ fail "every Pi workspace needs a configured piPool" }}{{ end }}
+{{- end }}
+{{- range .Values.piPools }}
+{{- $pool := . }}
+{{- $members := list }}
+{{- range $root.Values.workspaces }}
+{{- if eq .isolationGroup $pool.id }}{{ $members = append $members . }}{{ end }}
+{{- end }}
+{{- if not $members }}{{ fail "Pi pool has no workspaces" }}{{ end }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $root.Release.Name }}-pi-{{ .id }}
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ $root.Release.Name }}
+data:
+  runtime.json: |
+    {"host":"0.0.0.0","port":4096,"stateDir":"/var/lib/kubbiai-pi",
+     "modelUrl":{{ $root.Values.model.url | toJson }}, "model":{{ $root.Values.model.name | toJson }},
+     "modelKeyFile":"/run/model/model-key", "maxActive":{{ default 100 .maxActive }},
+     "maxPerWorkspace":{{ default 10 .maxPerWorkspace }},
+     {{- range $key := list "contextWindow" "maxOutputTokens" "compactAtTokens" "compactToTokens" }}
+     {{- with index $root.Values.model $key }} {{ $key | toJson }}:{{ int . }},{{ end }}
+     {{- end }} "workspaces":[
+     {{- range $i, $w := $members }}{{ if $i }},{{ end }}
+     {"id":{{ $w.id | toJson }},"assetId":{{ $w.assetId | toJson }},
+      "passwordFile":"/run/workspaces/{{ $w.id }}/server-password",
+      "mcpKeyFile":"/run/workspaces/{{ $w.id }}/mcp-key",
+      "mcpUrl":"http://{{ $root.Release.Name }}-gateway:8081/kubbi/mcp/{{ $w.id }}"}
+     {{- end }}
+     ]}
+{{- if or $root.Values.model.enabled $root.Values.persistence.createRuntimeWhenDisabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $root.Release.Name }}-pi-{{ .id }}
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ $root.Release.Name }}
+  {{- if $root.Values.persistence.retain }}
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if $root.Values.storageClass }}
+  storageClassName: {{ $root.Values.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $root.Values.runtimeStorage }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $root.Release.Name }}-pi-{{ .id }}
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ $root.Release.Name }}
+spec:
+  selector:
+    app: {{ $root.Release.Name }}-pi-{{ .id }}
+  ports:
+    - name: http
+      port: 4096
+      targetPort: 4096
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $root.Release.Name }}-pi-{{ .id }}
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ $root.Release.Name }}
+spec:
+  replicas: {{ if $root.Values.model.enabled }}1{{ else }}0{{ end }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ $root.Release.Name }}-pi-{{ .id }}
+  template:
+    metadata:
+      annotations:
+        checksum/runtime-config: {{ dict "pool" $pool "model" $root.Values.model "members" $members | toJson | sha256sum }}
+        kubbiai/rollout-revision: {{ $root.Values.rolloutRevision | quote }}
+      labels:
+        app: {{ $root.Release.Name }}-pi-{{ .id }}
+        app.kubernetes.io/part-of: kubbiai
+        kubbiai-gateway: {{ $root.Release.Name }}
+        role: runtime
+    spec:
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 35
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: pi
+          image: "{{ $root.Values.piImage.repository }}:{{ $root.Values.piImage.tag }}"
+          args: [pi-runtime]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - {name: KUBBI_PI_ENABLED, value: {{ $root.Values.model.enabled | quote }}}
+            - {name: KUBBI_PI_CONFIG, value: /etc/pi/runtime.json}
+            {{- if $root.Values.caSecret }}
+            - {name: KUBBI_PI_CA_FILE, value: /run/ca/ca.pem}
+            {{- end }}
+          resources: {{ toYaml $root.Values.piResources | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 4096
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 15
+          volumeMounts:
+            - {name: state, mountPath: /var/lib/kubbiai-pi}
+            - {name: config, mountPath: /etc/pi, readOnly: true}
+            - {name: model, mountPath: /run/model, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            {{- if $root.Values.caSecret }}
+            - {name: ca, mountPath: /run/ca, readOnly: true}
+            {{- end }}
+            {{- range $members }}
+            - {name: "ws-{{ .id }}", mountPath: "/run/workspaces/{{ .id }}", readOnly: true}
+            {{- end }}
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ $root.Release.Name }}-pi-{{ .id }}
+        - name: config
+          configMap:
+            name: {{ $root.Release.Name }}-pi-{{ .id }}
+        - name: model
+          secret:
+            secretName: {{ required "Pi pool modelSecret is required" .modelSecret }}
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+        {{- if $root.Values.caSecret }}
+        - name: ca
+          secret:
+            secretName: {{ $root.Values.caSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- range $members }}
+        - name: "ws-{{ .id }}"
+          secret:
+            secretName: {{ .secret }}
+            defaultMode: 0440
+            items:
+              - {key: server-password, path: server-password}
+              - {key: mcp-key, path: mcp-key}
+        {{- end }}
+{{- end }}
+{{- end }}

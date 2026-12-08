@@ -1,0 +1,27 @@
+repos:
+  - repo: local
+    hooks:
+      - id: kubbiai-python-check
+        name: Python lint and formatting
+        entry: make check-python
+        language: system
+        types: [python]
+        pass_filenames: false
+      - id: kubbiai-bandit
+        name: Python SAST
+        entry: uv run bandit -q -c pyproject.toml -r src/kubbiai
+        language: system
+        files: ^src/kubbiai/.*\.py$
+        pass_filenames: false
+      - id: kubbiai-js-check
+        name: TypeScript and JavaScript lint
+        entry: agent-service/node_modules/.bin/biome lint agent-service/src web/src src/kubbiai/static/pi.js src/kubbiai/static/markdown.js --error-on-warnings
+        language: system
+        files: ^(agent-service/src/|web/src/|src/kubbiai/static/).*\.(ts|tsx|js)$
+        pass_filenames: false
+      - id: kubbiai-go-check
+        name: Go formatting and vet
+        entry: make check-go
+        language: system
+        types: [go]
+        pass_filenames: false

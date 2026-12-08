@@ -1,0 +1,17 @@
+{
+  "version": "2.4.5",
+  "artifacts": {
+    "linux-amd64": {
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-x64-baseline/-/cli-linux-x64-baseline-2.4.5.tgz",
+      "sha512": "sJn71wR2ue+dbYnmykn8yQ8CCJCp+zRGQA9T0lI5dIiNKDoD41CQCwxwXEpYx8TnjLoZ4yuyeMFNXxRdbe9Z2A=="
+    },
+    "linux-arm64": {
+      "url": "https://registry.npmjs.org/@opencode/cli-linux-arm64/-/cli-linux-arm64-2.4.5.tgz",
+      "sha512": "FmY8zIyPf9D2S6XepCmZPWxkIm6f7KR4Jgj8D5J2XKX4JH1A+pbxgzFDyXLM+haJOJWIukOg7XqIRXog0+hqiA=="
+    },
+    "windows-amd64": {
+      "url": "https://registry.npmjs.org/@opencode/cli-windows-x64-baseline/-/cli-windows-x64-baseline-2.4.5.tgz",
+      "sha512": "rGpaRhQPdpMlYqxBNltEy1/4HwTGO5bD8BfweyhZdBVV2peaCJaR9R5/dytcSjoKxYIUECpDAb9dNhmYnYFmhg=="
+    }
+  }
+}

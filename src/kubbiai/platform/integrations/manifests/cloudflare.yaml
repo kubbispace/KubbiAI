@@ -1,0 +1,111 @@
+# Cloudflare WAF (Zone IP Access Rules API v4) — ADR 0010, action-only connector.
+# - Scoped API Token with Zone Firewall Services (Read + Edit) permission.
+# - Reads (`zone_status`, `list_ip_rules`) execute immediately through the Tool Gateway;
+#   writes (`block_ip`, `delete_ip_rule`) wait for explicit human approval before executing.
+id: cloudflare
+version: 1
+name: Cloudflare WAF
+category: WAF
+summary: Edge WAF IP access rules — list, block, challenge, or remove IPs at Cloudflare edge.
+permissions: "API Token with Zone:Read and Firewall Services:Edit permissions on the target zone."
+
+config:
+  base_url:
+    label: Cloudflare API URL
+    type: url
+    default: https://api.cloudflare.com
+    placeholder: https://api.cloudflare.com
+  zone_id:
+    label: Zone ID
+    type: string
+    pattern: "^[A-Za-z0-9_-]{8,64}$"
+    placeholder: 023e105f4ecef8ad9ca31a8372d0c353
+  api_token:
+    label: API Token
+    type: secret
+
+base_url: "${config.base_url}"
+
+auth:
+  type: api_key_header
+  header: Authorization
+  prefix: Bearer
+  value: "${secrets.api_token}"
+
+http:
+  timeout_seconds: 30
+
+limits:
+  concurrency: {default: 4, min: 1, max: 12}
+  per_user: {default: 2, min: 1, max: 6}
+  per_team: {default: 10, min: 1, max: 50}
+  queue_wait_seconds: {default: 120, min: 10, max: 600}
+  writes_per_device: 1
+signals:
+  backpressure: [429, 503]
+
+actions:
+  zone_status:
+    label: Zone status
+    description: Reads Cloudflare zone metadata and status to verify token and connectivity.
+    request:
+      method: GET
+      path: "/client/v4/zones/${config.zone_id}"
+    success_when: {path: success, op: eq, value: true}
+    error_path: errors
+    result: {keep: [success, result]}
+  list_ip_rules:
+    label: List WAF IP access rules
+    description: Lists active IP access rules (block, challenge, whitelist) configured in Cloudflare WAF.
+    request:
+      method: GET
+      path: "/client/v4/zones/${config.zone_id}/firewall/access_rules/rules"
+    success_when: {path: success, op: eq, value: true}
+    error_path: errors
+    result: {keep: [success, result, result_info]}
+  block_ip:
+    label: Block IP in Cloudflare WAF
+    description: Creates a Cloudflare WAF IP access rule (block or managed_challenge) for the target IP.
+    write: true
+    params:
+      ip:
+        type: string
+        pattern: "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$|^[0-9A-Fa-f:]{2,39}$"
+        hint: IPv4 or IPv6 address to block at the Cloudflare edge.
+      mode:
+        type: string
+        default: block
+        pattern: "^(block|challenge|managed_challenge|js_challenge|whitelist)$"
+        hint: "Cloudflare action mode: block, managed_challenge, challenge, or whitelist."
+      notes:
+        type: string
+        default: Blocked by KubbiAI SecOps
+        pattern: "^[A-Za-z0-9 .,:/_-]{1,180}$"
+        hint: Audit note recorded on the Cloudflare WAF rule.
+    request:
+      method: POST
+      path: "/client/v4/zones/${config.zone_id}/firewall/access_rules/rules"
+      body:
+        mode: "${params.mode}"
+        configuration:
+          target: ip
+          value: "${params.ip}"
+        notes: "${params.notes}"
+    success_when: {path: success, op: eq, value: true}
+    error_path: errors
+    result: {keep: [success, result]}
+  delete_ip_rule:
+    label: Remove WAF IP access rule
+    description: Removes an existing Cloudflare WAF IP access rule by its rule ID.
+    write: true
+    params:
+      rule_id:
+        type: string
+        pattern: "^[A-Za-z0-9_-]{4,64}$"
+        hint: Cloudflare IP access rule ID returned by list_ip_rules.
+    request:
+      method: DELETE
+      path: "/client/v4/zones/${config.zone_id}/firewall/access_rules/rules/${params.rule_id}"
+    success_when: {path: success, op: eq, value: true}
+    error_path: errors
+    result: {keep: [success, result]}

@@ -1,0 +1,42 @@
+{{- if and .Values.api.enabled .Values.networkPolicy.enabled .Values.networkPolicy.cilium.enabled }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "kubbiai.fullname" . }}-fqdn
+  labels:
+    {{- include "kubbiai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: api
+  egressDeny:
+    - toCIDR: [169.254.169.254/32]
+  egress:
+    # DNS resolution via CoreDNS for exact-host FQDN egress rules.
+    - toEndpoints:
+        - matchLabels:
+            "k8s:io.kubernetes.pod.namespace": kube-system
+            "k8s:k8s-app": kube-dns
+      toPorts:
+        - ports:
+            - {port: "53", protocol: UDP}
+            - {port: "53", protocol: TCP}
+          rules:
+            dns:
+              - matchPattern: "*"
+    {{- range .Values.networkPolicy.cilium.fqdnEgress }}
+    - toFQDNs:
+        {{- range required "Cilium egress requires explicit hosts" .hosts }}
+        {{- if or (contains "*" .) (contains "/" .) (contains ":" .) }}{{ fail "Cilium hosts must be exact DNS names" }}{{ end }}
+        - matchName: {{ . | quote }}
+        {{- end }}
+      toPorts:
+        - ports:
+            {{- range required "Cilium egress requires explicit ports" .ports }}
+            {{- if or (lt (int .) 1) (gt (int .) 65535) }}{{ fail "invalid Cilium TCP port" }}{{ end }}
+            - {port: {{ . | quote }}, protocol: TCP}
+            {{- end }}
+    {{- end }}
+{{- end }}

@@ -1,0 +1,307 @@
+# KubbiAI task workspaces (docs/task-workspaces.md): one pod per agent turn with the repository
+# checked out, its toolchain and dependencies, and the agent's tools (`kubbi workspace-server`), plus
+# the egress proxy that is the pods' only way out: package registries on the allowlist, during the
+# prepare phase only unless an admin allows more on the Network page.
+#
+# Apply after pool.yaml, then:
+#   1. The proxy's CA (it reads HTTPS to enforce method and path rules; only workspaces trust it):
+#        openssl ecparam -name prime256v1 -genkey -noout -out ca.key
+#        openssl req -x509 -new -key ca.key -sha256 -days 365 -subj "/CN=KubbiAI egress" -out ca.crt
+#        kubectl -n kubbiai create secret tls kubbiai-egress-ca --cert=ca.crt --key=ca.key
+#        kubectl -n kubbiai-workspaces create configmap kubbiai-egress-ca --from-file=ca.crt
+#      Rotate it yearly: replace both, then restart the proxy (running workspaces end with their turn).
+#   2. In pool.yaml, add to the runner's args:
+#        - --workspaces=4
+#        - --workspace-namespace=kubbiai-workspaces
+#        # - --workspace-image=ghcr.io/kubbispace/kubbiai-workspace:0.1.0   # Dockerfile.workspace
+#   3. Workspace pods have no DNS. Give the platform the proxy Service's ClusterIP:
+#        kubectl -n kubbiai get svc kubbiai-egress -o jsonpath='{.spec.clusterIP}'
+#        KUBBI_GATEWAY_PLATFORM_WORKSPACE_PROXY=<that IP>:3128
+#
+# Workspace secrets (the clone token, valid one hour and read-only for one repository; the proxy
+# session; the workspace server's token) are per-pod Secrets the runner creates and deletes.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubbiai-workspaces
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# Capacity: concurrent workspaces and what they may use together. Raise with the runner's --workspaces.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: task-workspaces
+  namespace: kubbiai-workspaces
+spec:
+  hard:
+    pods: "8"
+    requests.cpu: "16"
+    limits.memory: 64Gi
+    requests.ephemeral-storage: 160Gi
+    limits.ephemeral-storage: 320Gi
+    secrets: "20"
+---
+# Without a default, quota ignores containers that set no ephemeral-storage (sidecar services).
+apiVersion: v1
+kind: LimitRange
+metadata:
+  name: task-workspaces
+  namespace: kubbiai-workspaces
+spec:
+  limits:
+    - type: Container
+      defaultRequest:
+        ephemeral-storage: 1Gi
+      default:
+        ephemeral-storage: 8Gi
+      max:
+        memory: 16Gi
+        ephemeral-storage: 64Gi
+---
+# Nothing in or out by default (DNS included)...
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: kubbiai-workspaces
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+# ...except the egress proxy (the only way out) and the runner reaching the workspace server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: workspaces
+  namespace: kubbiai-workspaces
+spec:
+  podSelector:
+    matchExpressions:
+      - key: kubbi.ai/workspace
+        operator: Exists
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kubbiai
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: code-runner
+      ports:
+        - protocol: TCP
+          port: 8889
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kubbiai
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kubbiai-egress
+      ports:
+        - protocol: TCP
+          port: 3128
+---
+# The runner creates, watches and deletes workspace pods and their Secrets, in this namespace only.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: code-runner
+  namespace: kubbiai-workspaces
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [create, get, list, delete]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [create, delete]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: code-runner
+  namespace: kubbiai-workspaces
+subjects:
+  - kind: ServiceAccount
+    name: code-runner
+    namespace: kubbiai
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: code-runner
+---
+# Runners also reach the workspace server of the pods they created (added to pool.yaml's rules).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: code-runner-workspaces
+  namespace: kubbiai
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: code-runner
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kubbiai-workspaces
+      ports:
+        - protocol: TCP
+          port: 8889
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubbiai-egress
+  namespace: kubbiai
+  labels:
+    app.kubernetes.io/name: kubbiai-egress
+    app.kubernetes.io/part-of: kubbiai
+automountServiceAccountToken: false
+---
+# The egress proxy: per workspace and phase, it asks the platform which hosts, methods and paths are
+# allowed, refuses private addresses, and reports what it blocked (the Network page's suggestions).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: kubbiai-egress
+  namespace: kubbiai
+  labels:
+    app.kubernetes.io/name: kubbiai-egress
+    app.kubernetes.io/part-of: kubbiai
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubbiai-egress
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubbiai-egress
+        app.kubernetes.io/part-of: kubbiai
+    spec:
+      serviceAccountName: kubbiai-egress
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: proxy
+          image: ghcr.io/kubbispace/kubbiai-code-runner:0.1.0 # Dockerfile.runner (the same kubbi binary)
+          command: [/usr/local/bin/kubbi, egress-proxy]
+          args:
+            - --server=https://kubbiai.example.com
+            - --token-file=/run/secrets/code-runner/token # the cluster pool's token
+            - --listen=:3128
+            - --egress-ca-cert=/run/egress-ca/tls.crt
+            - --egress-ca-key=/run/egress-ca/tls.key
+          ports:
+            - name: proxy
+              containerPort: 3128
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              cpu: "1"
+              memory: 256Mi
+          volumeMounts:
+            - name: token
+              mountPath: /run/secrets/code-runner
+              readOnly: true
+            - name: ca
+              mountPath: /run/egress-ca
+              readOnly: true
+      volumes:
+        - name: token
+          secret:
+            secretName: code-runner
+            defaultMode: 0400
+        - name: ca
+          secret:
+            secretName: kubbiai-egress-ca
+            defaultMode: 0400
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kubbiai-egress
+  namespace: kubbiai
+  labels:
+    app.kubernetes.io/name: kubbiai-egress
+spec:
+  selector:
+    app.kubernetes.io/name: kubbiai-egress
+  ports:
+    - name: proxy
+      port: 3128
+      targetPort: 3128
+---
+# The proxy: workspaces in, and out to DNS, the platform, and public addresses on 80/443 only (it also
+# refuses private addresses itself, after resolving).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kubbiai-egress
+  namespace: kubbiai
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kubbiai-egress
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kubbiai-workspaces
+      ports:
+        - protocol: TCP
+          port: 3128
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx # namespace serving the KubbiAI gateway
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/10, 127.0.0.0/8]
+      ports:
+        - protocol: TCP
+          port: 443
+        - protocol: TCP
+          port: 80

@@ -1,0 +1,20 @@
+{
+ "soc-automations": {
+  ".nvmrc": "20.11.0\n",
+  "package.json": "{\n  \"name\": \"soc-automations\",\n  \"private\": true,\n  \"packageManager\": \"pnpm@9.15.0\",\n  \"scripts\": {\n    \"test\": \"vitest run\",\n    \"lint\": \"eslint .\"\n  }\n}\n",
+  "pnpm-lock.yaml": "lockfileVersion: '9.0'\n",
+  "docker-compose.yml": "services:\n  redis:\n    image: redis:7\n",
+  ".github/workflows/ci.yml": "on: pull_request\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pnpm test\n      - run: pnpm e2e\n"
+ },
+ "cluster-workers": {
+  "go.mod": "module github.com/kubbiai-demo/cluster-workers\n\ngo 1.24.0\n",
+  "go.sum": "",
+  "Makefile": "test:\n\tgo test ./...\n\nlint:\n\tgo vet ./...\n"
+ },
+ "kubbiai": {
+  ".python-version": "3.14\n",
+  "pyproject.toml": "[project]\nname = \"kubbiai\"\nrequires-python = \">=3.12\"\n\n[tool.pytest.ini_options]\ntestpaths = [\"tests\"]\n\n[tool.ruff]\nline-length = 110\n",
+  "uv.lock": "version = 1\n",
+  ".kubbi/workspace.yaml": "services:\n  - name: postgres\n    image: postgres:17\n    env:\n      POSTGRES_PASSWORD: test\n    ports: [5432]\nchecks:\n  - name: unit\n    run: uv run pytest -q\n"
+ }
+}

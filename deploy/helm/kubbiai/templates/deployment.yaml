@@ -1,0 +1,77 @@
+{{- if .Values.api.enabled }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kubbiai.fullname" . }}
+  labels:
+    {{- include "kubbiai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  {{- if eq .Values.migrations.mode "argocd" }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "2"
+  {{- end }}
+spec:
+  replicas: {{ .Values.api.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      annotations:
+        kubbiai/rollout-revision: {{ .Values.rolloutRevision | quote }}
+      labels:
+        {{- include "kubbiai.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+        kubbiai/zone: {{ .Values.toolGateway.zone | quote }}
+    spec:
+      serviceAccountName: {{ include "kubbiai.fullname" . }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 150
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.api.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: api
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["api", "--host", "0.0.0.0"]
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources: {{ toYaml .Values.api.resources | nindent 12 }}
+          env: {{ include "kubbiai.apiEnv" . | nindent 12 }}
+          volumeMounts: {{ include "kubbiai.apiMounts" . | nindent 12 }}
+      volumes: {{ include "kubbiai.apiVolumes" . | nindent 8 }}
+{{- end }}

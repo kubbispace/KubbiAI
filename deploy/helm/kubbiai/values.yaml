@@ -1,0 +1,121 @@
+# KubbiAI Kubernetes Helm Chart values
+# Deploy the central API (`api.enabled: true`), remote cluster/zone Tool Executors
+# (`toolExecutor.enabled: true`), or both together in a single release.
+
+image:
+  repository: ghcr.io/kubbispace/kubbiai
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+# Bump when an externally managed ConfigMap or Secret requires a pod rollout.
+rolloutRevision: ""
+
+api:
+  enabled: true
+  replicas: 1
+  # Optional legacy Codex agent runtime (disabled by default; use kubbiai-gateway Pi runtimes).
+  agentRuntime: disabled
+  agentModel: ""
+  tmpSizeLimit: 128Mi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# Standard OpenID Connect (OIDC) authentication configuration.
+oidc:
+  issuer: ""           # Required when api.enabled=true (e.g. https://idp.example.com/realms/kubbiai)
+  jwksUrl: ""          # Standard OIDC JWKS URL (e.g. https://idp.example.com/.../certs)
+  audience: kubbiai    # Expected JWT audience claim
+  clientId: ""         # OIDC client identifier
+  subjectClaim: sub    # JWT claim identifying the user ("sub" or "oid")
+  # Optional Secret containing static `jwks.json` (used when jwksUrl is empty) and/or `client-secret`.
+  existingSecret: ""
+
+# KubbiAI Tool Gateway configuration.
+toolGateway:
+  backend: direct
+  policyConfigMap: ""  # Required when api.enabled=true: ConfigMap holding policy.json
+  zone: zone-a         # Default zone label for this deployment
+  externalConcurrency: 100
+  externalPerRoute: 20
+  executionTimeoutSeconds: 60
+
+# PostgreSQL connection Secret (required when api.enabled=true).
+database:
+  existingSecret: ""           # Secret containing the PostgreSQL DSN
+  secretKey: KUBBI_DATABASE_URL
+
+# Optional custom CA bundle and mTLS client certificates.
+tls:
+  secretName: ""  # Secret containing ca.pem (and optionally client.pem + key.pem when mtls=true)
+  mtls: false
+
+# Database schema migration Job.
+migrations:
+  enabled: true
+  mode: helm  # helm (pre-install/pre-upgrade hook) or argocd (sync-wave 1)
+
+# Standard Kubernetes Ingress for the KubbiAI API.
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: kubbiai.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+  # - secretName: kubbiai-tls
+  #   hosts:
+  #     - kubbiai.example.com
+
+# KubbiAI Cluster / Zone Tool Executor worker (`kubbiai tool-executor`).
+# Deploy inside any private Kubernetes cluster or network zone; connects outbound-only to the platform.
+toolExecutor:
+  enabled: false
+  replicas: 1
+  # One zone (uses --token-file /run/executor/token) or multiple zones
+  # (uses --token-dir /run/executor with one Secret key per zone name).
+  zones:
+    - zone-a
+  platformUrl: ""            # Required when toolExecutor.enabled=true: KubbiAI gateway HTTPS origin
+  existingTokenSecret: ""    # Required when toolExecutor.enabled=true: rotating Secret with zone token(s)
+  tokenKey: token            # Secret key name when serving a single zone
+  namePrefix: ""             # Optional executor name prefix (defaults to pod hostname + PID)
+  tmpSizeLimit: 64Mi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  networkPolicy:
+    enabled: true
+    # DNS is allowed automatically. Add rules for the KubbiAI gateway and in-zone connector endpoints.
+    egress: []
+
+networkPolicy:
+  enabled: true
+  cilium:
+    enabled: false
+    # Exact-host FQDN egress allowlist when Cilium CNI is installed:
+    # [{hosts: [idp.example.com], ports: [443]}]
+    fqdnEgress: []
+  # DNS is allowed separately. Add explicit PostgreSQL, OIDC IdP, and connector egress rules.
+  egress: []
+  # API ingress allowlist (e.g. ingress controller or kubbiai-gateway pods). Empty denies all ingress.
+  ingress: []

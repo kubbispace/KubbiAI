@@ -1,0 +1,135 @@
+{{- if .Values.networkPolicy.enabled }}
+{{- range $role := list "gateway" "runtime" }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $.Release.Name }}-{{ $role }}
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ $.Release.Name }}
+spec:
+  podSelector:
+    matchLabels:
+      kubbiai-gateway: {{ $.Release.Name }}
+      role: {{ $role }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    {{- if eq $role "runtime" }}
+    - from:
+        - podSelector:
+            matchLabels:
+              kubbiai-gateway: {{ $.Release.Name }}
+              role: gateway
+      ports:
+        - protocol: TCP
+          port: 4096
+    {{- else }}
+    - from:
+        - podSelector:
+            matchLabels:
+              kubbiai-gateway: {{ $.Release.Name }}
+              role: runtime
+      ports:
+        - protocol: TCP
+          port: 8081
+    {{- if eq $.Values.runtimeEngine "pi" }}
+    # Allow the kubbi SDK inside a running sandbox script, authenticated by its execution ticket.
+    - from:
+        - podSelector:
+            matchLabels:
+              kubbiai-gateway: {{ $.Release.Name }}
+              role: sandbox
+      ports:
+        - protocol: TCP
+          port: 8081
+    {{- end }}
+    {{- with $.Values.networkPolicy.gatewayIngress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- end }}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              kubbiai-gateway: {{ $.Release.Name }}
+              role: {{ if eq $role "gateway" }}runtime{{ else }}gateway{{ end }}
+      ports:
+        - protocol: TCP
+          port: {{ if eq $role "gateway" }}4096{{ else }}8081{{ end }}
+    {{- if eq $role "gateway" }}
+    - to:
+        - podSelector:
+            matchLabels:
+              kubbiai-gateway: {{ $.Release.Name }}
+              role: sandbox
+      ports:
+        - protocol: TCP
+          port: 8095
+    {{- with $.Values.networkPolicy.gatewayEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- else }}
+    {{- with $.Values.networkPolicy.runtimeEgress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+    {{- end }}
+{{- end }}
+{{- end }}
+{{- if and .Values.networkPolicy.enabled (eq .Values.runtimeEngine "pi") }}
+---
+# The sandbox executes agent-written code: reachable only by the gateway, and reaches only the
+# gateway (for the kubbi SDK). Without an operator FQDN allowlist there is no other egress, not
+# even DNS; with one, Cilium adds the explicitly listed hosts.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-sandbox
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ .Release.Name }}
+spec:
+  podSelector:
+    matchLabels:
+      kubbiai-gateway: {{ .Release.Name }}
+      role: sandbox
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              kubbiai-gateway: {{ .Release.Name }}
+              role: gateway
+      ports:
+        - protocol: TCP
+          port: 8095
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              kubbiai-gateway: {{ .Release.Name }}
+              role: gateway
+      ports:
+        - protocol: TCP
+          port: 8081
+    {{- if and .Values.networkPolicy.cilium.enabled .Values.networkPolicy.cilium.sandboxFqdnEgress }}
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- end }}
+{{- end }}

@@ -1,0 +1,14 @@
+[
+  {
+    "id": "analyst-a-host-01",
+    "subject": "replace-with-entra-object-id",
+    "asset_id": "client-a-host-01",
+    "public_url": "https://analyst-a.ai.example.invalid",
+    "upstream_url": "http://opencode-analyst-a:4096",
+    "password_file": "/run/workspaces/analyst-a/server-password",
+    "mcp_key_file": "/run/workspaces/analyst-a/mcp-key",
+    "directory": "/workspace",
+    "model": "approved-provider/approved-model",
+    "enabled": false
+  }
+]

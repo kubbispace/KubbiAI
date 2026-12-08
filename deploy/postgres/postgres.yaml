@@ -1,0 +1,145 @@
+# Single-instance PostgreSQL StatefulSet for KubbiAI (development, staging, or small clusters).
+# For high-availability production deployments, prefer a managed PostgreSQL service or an operator
+# such as CloudNativePG.
+#
+# Create the namespace and credentials Secret before applying (never commit passwords to Git):
+#   kubectl create namespace kubbiai
+#   kubectl -n kubbiai create secret generic kubbiai-postgres \
+#     --from-literal=POSTGRES_USER=kubbiai \
+#     --from-literal=POSTGRES_PASSWORD='CHANGE_ME_STRONG_PASSWORD' \
+#     --from-literal=POSTGRES_DB=kubbiai
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: kubbiai-postgres
+  namespace: kubbiai
+  labels:
+    app.kubernetes.io/name: kubbiai-postgres
+    app.kubernetes.io/part-of: kubbiai
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: kubbiai-postgres
+  namespace: kubbiai
+  labels:
+    app.kubernetes.io/name: kubbiai-postgres
+    app.kubernetes.io/part-of: kubbiai
+spec:
+  clusterIP: None # Headless service providing stable DNS (`kubbiai-postgres-0.kubbiai-postgres`)
+  selector:
+    app.kubernetes.io/name: kubbiai-postgres
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kubbiai-postgres
+  namespace: kubbiai
+  labels:
+    app.kubernetes.io/name: kubbiai-postgres
+    app.kubernetes.io/part-of: kubbiai
+spec:
+  serviceName: kubbiai-postgres
+  replicas: 1 # Single replica per PVC; use an operator or managed database for HA
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: kubbiai-postgres
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: kubbiai-postgres
+        app.kubernetes.io/part-of: kubbiai
+    spec:
+      serviceAccountName: kubbiai-postgres
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        runAsGroup: 999
+        fsGroup: 999
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: postgres
+          # PostgreSQL 19 with pgvector (knowledge search vectors). The data files are per major
+          # version: moving an existing volume from another major needs pg_upgrade or dump/restore.
+          image: docker.io/pgvector/pgvector:0.8.7-pg19-trixie
+          ports:
+            - name: postgres
+              containerPort: 5432
+          envFrom:
+            - secretRef:
+                name: kubbiai-postgres
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/data/pgdata
+          readinessProbe:
+            exec:
+              command: [sh, -c, 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+            periodSeconds: 10
+          livenessProbe:
+            exec:
+              command: [sh, -c, 'pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+            initialDelaySeconds: 30
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: run
+              mountPath: /var/run/postgresql
+      volumes:
+        - name: run
+          emptyDir: {}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        # Uncomment to select a specific StorageClass (defaults to cluster default StorageClass):
+        # storageClassName: standard
+        resources:
+          requests:
+            storage: 10Gi
+---
+# Restrict PostgreSQL access strictly to KubbiAI API, migration jobs, and gateway pods.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: kubbiai-postgres
+  namespace: kubbiai
+  labels:
+    app.kubernetes.io/name: kubbiai-postgres
+    app.kubernetes.io/part-of: kubbiai
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: kubbiai-postgres
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/component: api
+        - podSelector:
+            matchLabels:
+              role: gateway
+      ports:
+        - protocol: TCP
+          port: 5432
+  egress: [] # Database requires no outbound network access

@@ -1,0 +1,16 @@
+ARG BASE_IMAGE=kubbiai:0.1.0
+
+FROM node:26.14.0-trixie-slim AS codex
+RUN npm install --global --prefix /opt/codex --no-audit --no-fund @openai/codex@0.174.0
+
+FROM ${BASE_IMAGE}
+# Node 25+ links libatomic.so.1, which the Python base image does not ship.
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
+USER 10001:10001
+COPY --from=codex /usr/local/bin/node /usr/local/bin/node
+COPY --from=codex /opt/codex /opt/codex
+ENV PATH="/opt/codex/bin:$PATH"
+RUN codex --version
+CMD ["agent"]

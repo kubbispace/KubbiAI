@@ -1,0 +1,53 @@
+# Task workspace image (docs/task-workspaces.md): the base every repository's toolchain installs on.
+# Toolchains are not baked in: mise installs the exact versions each repository asks for into the
+# pod's home (a writable emptyDir; the root filesystem is read-only at runtime). The image carries
+# git, compilers for native dependencies (with Python 3 for node-gyp and libatomic1 for Node 25+),
+# a headless Chromium, mise, and `kubbi workspace-server` (the agent's tools).
+# Build from repository root: docker build -f Dockerfile.workspace -t kubbiai-workspace:0.1.0 .
+FROM docker.io/library/golang:1.27-trixie AS cli
+WORKDIR /src
+COPY cli/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /kubbi .
+
+FROM docker.io/library/debian:trixie-slim
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+# mise from its signed apt repository (https://mise.jdx.dev/installing-mise.html#apt).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl gnupg \
+    && install -dm 755 /etc/apt/keyrings \
+    && curl -fsSL https://mise.jdx.dev/gpg-key.pub | gpg --dearmor -o /etc/apt/keyrings/mise-archive-keyring.gpg \
+    && echo "deb [signed-by=/etc/apt/keyrings/mise-archive-keyring.gpg arch=$(dpkg --print-architecture)] https://mise.jdx.dev/deb stable main" \
+        > /etc/apt/sources.list.d/mise.list \
+    && apt-get update \
+    && apt-get install -y --no-install-recommends \
+        mise bash git git-lfs openssh-client make build-essential pkg-config \
+        libssl-dev zlib1g-dev libffi-dev libbz2-dev libreadline-dev libsqlite3-dev liblzma-dev \
+        python3 libatomic1 \
+        chromium-headless-shell fonts-liberation fonts-dejavu-core \
+        unzip xz-utils zip jq ripgrep procps file \
+    && apt-get purge -y gnupg && apt-get autoremove -y \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=cli /kubbi /usr/local/bin/kubbi
+# The pod runs as 1000:1000 with this home mounted as an emptyDir; mise keeps tools under it.
+RUN groupadd --gid 1000 kubbi && useradd --uid 1000 --gid 1000 --home-dir /home/kubbi --create-home kubbi
+# A headless browser for the repositories' browser tests (Karma, Puppeteer) and screenshots: no
+# display needed. The pod is the sandbox (non-root, read-only root, egress through the proxy), so
+# Chromium's own sandbox, which needs user namespaces, is off; /dev/shm is small in a pod.
+RUN printf '%s\n' '#!/bin/sh' \
+        'exec /usr/bin/chromium-headless-shell --no-sandbox --disable-dev-shm-usage "$@"' \
+        > /usr/local/bin/chrome-headless \
+    && chmod 755 /usr/local/bin/chrome-headless
+# The workspace server runs commands in a login shell, whose /etc/profile resets PATH: put the
+# repository's toolchain (mise shims) back in front, or the agent and the checks find no node or go.
+RUN printf '%s\n' 'export PATH="$HOME/.local/share/mise/shims:$PATH"' > /etc/profile.d/kubbi-mise.sh
+ENV HOME=/home/kubbi \
+    CHROME_BIN=/usr/local/bin/chrome-headless \
+    PUPPETEER_EXECUTABLE_PATH=/usr/local/bin/chrome-headless \
+    PUPPETEER_SKIP_DOWNLOAD=true \
+    MISE_YES=1 \
+    MISE_PARANOID=1 \
+    MISE_CEILING_PATHS=/workspace \
+    PATH=/home/kubbi/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
+USER 1000:1000
+WORKDIR /workspace
+ENTRYPOINT ["/usr/local/bin/kubbi", "workspace-server", "--root", "/workspace", "--listen", ":8889"]

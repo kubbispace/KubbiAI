@@ -1,0 +1,233 @@
+# Elastic Security (ELK) — detection alerts as items with SLA (ADR 0009).
+# Reads the space's alerts alias in Elasticsearch, as Elastic documents for external queries
+# ("query-alert-indices": the alias, no wildcard after the space id), with a point in time and
+# search_after (the Kibana signals/search route has no search_after). Building block alerts are
+# excluded, like Kibana's own alerts table. Two cursors: new alerts by @timestamp, and status
+# changes made in Kibana by kibana.alert.workflow_status_updated_at.
+id: elk
+version: 1
+name: Elastic Security (ELK)
+category: SIEM
+summary: Turn Kibana security alerts into tracked items with SLAs.
+item_type: siem_alert
+permissions: "API key with read and view_index_metadata privileges on .alerts-security.alerts-<space> and
+  .internal.alerts-security.alerts-<space>-* (a point in time is searched on the backing indices)."
+
+config:
+  base_url:
+    label: Elasticsearch URL
+    type: url
+    placeholder: https://elk.zone-1.example.com:9200
+  space:
+    label: Kibana space
+    type: string
+    default: default
+    pattern: "^[a-z0-9_-]{1,64}$"
+    hint: Reads from the .alerts-security.alerts-<space> alias.
+  kibana_url:
+    label: Kibana URL
+    type: url
+    required: false
+    hint: 'Used for the "Open in Kibana" link.'
+  api_key:
+    label: API key (encoded)
+    type: secret
+    hint: 'The "encoded" value returned when creating the API key.'
+
+base_url: "${config.base_url}"
+
+auth:
+  type: api_key_header
+  header: Authorization
+  prefix: ApiKey
+  value: "${secrets.api_key}"
+
+http:
+  timeout_seconds: 30
+  retries: 4
+  headers: {Content-Type: application/json}
+
+schedule:
+  every_seconds: 60
+  # Alerts become visible a few seconds after their own @timestamp (enrichment, bulk refresh).
+  lookback_seconds: 300
+  first_run_seconds: 86400
+
+streams:
+  - id: new
+    request:
+      method: POST
+      path: /_search
+      body:
+        size: 500
+        track_total_hits: false
+        sort:
+          - {"@timestamp": {order: asc}}
+          - {"kibana.alert.uuid": {order: asc}}
+        query:
+          bool:
+            filter:
+              - {range: {"@timestamp": {gte: "${window.start|rfc3339}"}}}
+            must_not:
+              - {exists: {field: kibana.alert.building_block_type}}
+    paginate:
+      type: search_after
+      pit:
+        open: "/.alerts-security.alerts-${config.space}/_pit?keep_alive=1m"
+        search: /_search
+        close: /_pit
+        keep_alive: 1m
+      max_pages: 20
+    records: hits.hits
+    record_root: _source
+    cursor: "@timestamp"
+
+  - id: status
+    request:
+      method: POST
+      path: /_search
+      body:
+        size: 500
+        track_total_hits: false
+        sort:
+          - {"kibana.alert.workflow_status_updated_at": {order: asc, unmapped_type: date}}
+          - {"kibana.alert.uuid": {order: asc}}
+        query:
+          bool:
+            filter:
+              - {range: {"kibana.alert.workflow_status_updated_at": {gte: "${window.start|rfc3339}"}}}
+            must_not:
+              - {exists: {field: kibana.alert.building_block_type}}
+    paginate:
+      type: search_after
+      pit:
+        open: "/.alerts-security.alerts-${config.space}/_pit?keep_alive=1m"
+        search: /_search
+        close: /_pit
+        keep_alive: 1m
+      max_pages: 20
+    records: hits.hits
+    record_root: _source
+    cursor: kibana.alert.workflow_status_updated_at
+
+record:
+  key: kibana.alert.uuid
+  version: [kibana.alert.workflow_status, kibana.alert.workflow_status_updated_at, kibana.alert.severity]
+
+mapping:
+  uid: kibana.alert.uuid
+  title: kibana.alert.rule.name
+  desc: kibana.alert.reason
+  # kibana.alert.url needs server.publicBaseUrl; otherwise the redirect page with space, index and
+  # timestamp (alert_detail_path.ts in Kibana).
+  src_url:
+    path: kibana.alert.url
+    template: "${config.kibana_url}/s/${config.space}/app/security/alerts/redirect/${record.kibana.alert.uuid}?index=.alerts-security.alerts-${config.space}&timestamp=${record.@timestamp}"
+  created_time: "@timestamp"
+  modified_time: {first_of: [kibana.alert.workflow_status_updated_at, "@timestamp"]}
+  severity_id: {path: kibana.alert.severity, lookup: {low: 2, medium: 3, high: 4, critical: 5}, default: 0}
+  status: kibana.alert.workflow_status
+  status_id:
+    path: kibana.alert.workflow_status
+    lookup: {open: 1, acknowledged: 2, in-progress: 2, closed: 4}
+    default: 99
+  risk_score: kibana.alert.risk_score
+  rule_name: kibana.alert.rule.name
+  rule_uid: kibana.alert.rule.rule_id
+  rule_type: kibana.alert.rule.type
+  device_hostname: host.name
+  device_ip: host.ip
+  user_name: user.name
+  attacks:
+    each: kibana.alert.rule.threat
+    tactic_uid: tactic.id
+    tactic_name: tactic.name
+    techniques: technique
+    technique_uid: id
+    technique_name: name
+  observables:
+    - {name: Source IP, path: source.ip}
+    - {name: Destination IP, path: destination.ip}
+    - {name: Process, path: process.command_line}
+    - {name: SHA-256, path: process.hash.sha256}
+
+# ADR 0010 — every call to this Elasticsearch goes through the tool gateway: a fair queue per team and
+# per person, caps and a ceiling that shrinks when the cluster pushes back. Elasticsearch answers 429
+# when the search thread pool's queue is full (EsRejectedExecutionException) or a circuit breaker trips;
+# it has no per-user quota of its own, so this block is the only one there is.
+limits:
+  concurrency: {default: 8, min: 1, max: 32}
+  per_user: {default: 3, min: 1, max: 10}
+  per_team: {default: 30, min: 1, max: 100}
+  queue_wait_seconds: {default: 120, min: 10, max: 600}
+guards:
+  window_days:
+    label: Maximum query window
+    unit: days
+    hint: 'Every search requires a start and end time; unbounded "all time" queries are not allowed.'
+    default: 30
+    min: 1
+    max: 90
+  timeout_seconds:
+    label: Maximum query timeout
+    unit: seconds
+    hint: Applied to the Elasticsearch search timeout, which is unbounded by default.
+    default: 180
+    min: 30
+    max: 600
+  max_results:
+    label: Maximum results per query
+    unit: count
+    hint: Elasticsearch's default index.max_result_window is 10,000.
+    default: 1000
+    min: 10
+    max: 10000
+signals:
+  backpressure: [429, 503]
+
+actions:
+  search:
+    label: Search events
+    params:
+      index:
+        type: string
+        pattern: "^[a-zA-Z0-9.*][a-zA-Z0-9.*_,-]{0,255}$"
+        hint: Index pattern, for example logs-* or winlogbeat-*.
+      start: {type: time, hint: "Window start (RFC 3339 or Unix epoch)."}
+      end: {type: time, required: false, hint: "Window end; defaults to now when omitted."}
+      query: {type: object, required: false, hint: "Elasticsearch Query DSL filter without the time range."}
+      aggs: {type: object, required: false}
+      sort: {type: list, required: false}
+      size: {type: integer, default: 100, min: 0, max: 10000, max_guard: max_results}
+    window: {start: start, end: end, guard: window_days}
+    timeout_guard: timeout_seconds
+    # A window closed 10 minutes ago no longer changes: the same question within the hour is answered
+    # from the cache, aligned to the minute (Loki's results cache keeps the same rule).
+    cache: {fresh_seconds: 600, ttl_seconds: 3600, align_seconds: 60}
+    # ADR 0011: the same search on several edges at once, each on its own Elasticsearch and queue,
+    # answered as one (newest first), with a `_clusters` block shaped like Elastic's cross-cluster one.
+    fanout: {hits: hits.hits, total: hits.total.value, sort: "_source.@timestamp", order: desc}
+    request:
+      method: POST
+      path: "/${params.index}/_search"
+      body:
+        timeout: "${guards.timeout_seconds}s"
+        size: "${params.size}"
+        track_total_hits: 10000
+        allow_partial_search_results: true
+        query:
+          bool:
+            filter:
+              - range:
+                  "@timestamp":
+                    gte: "${params.start|rfc3339}"
+                    lte: "${params.end|rfc3339}"
+                    format: strict_date_optional_time
+              - "${params.query}"
+        aggs: "${params.aggs}"
+        sort: "${params.sort}"
+    result:
+      keep: [took, timed_out, _shards, hits.total, hits.hits, aggregations]
+      partial_when:
+        - {path: _shards.failed, op: gt, value: 0}
+        - {path: timed_out, op: eq, value: true}

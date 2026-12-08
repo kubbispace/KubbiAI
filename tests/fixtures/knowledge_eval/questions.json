@@ -1,0 +1,23 @@
+{
+  "documents": {
+    "runbook-ddos.md": "DDoS Mitigation Runbook",
+    "policy-access.md": "Access Control Policy",
+    "advisory-cve.md": "Security Advisory Bulletin"
+  },
+  "questions": [
+    {"doc": "runbook-ddos.md", "section": "Detection", "q": "when does ingress throughput trigger a ddos alert"},
+    {"doc": "runbook-ddos.md", "section": "Mitigation", "q": "how to redirect traffic to the scrubbing center using bgp"},
+    {"doc": "runbook-ddos.md", "section": "Escalation", "q": "when to page network security on-call for packet loss"},
+    {"doc": "policy-access.md", "section": "OIDC Authentication", "q": "how do browser sessions authenticate with pkce and jwks"},
+    {"doc": "policy-access.md", "section": "Write Approvals", "q": "who can approve mutating connector actions"},
+    {"doc": "policy-access.md", "section": "Secret Rotation", "q": "how do cluster zone executor tokens rotate in kubernetes"},
+    {"doc": "advisory-cve.md", "section": "CVE-2026-44120", "q": "how to mitigate remote code execution in xml parsers"},
+    {"doc": "advisory-cve.md", "section": "MITRE T1110", "q": "how to handle brute force ssh authentication attempts"}
+  ],
+  "identifiers": [
+    {"doc": "runbook-ddos.md", "section": "Mitigation", "q": "65001:911"},
+    {"doc": "advisory-cve.md", "section": "CVE-2026-44120", "q": "CVE-2026-44120"},
+    {"doc": "advisory-cve.md", "section": "MITRE T1110", "q": "203.0.113.45"},
+    {"doc": "advisory-cve.md", "section": "MITRE T1110", "q": "T1110"}
+  ]
+}

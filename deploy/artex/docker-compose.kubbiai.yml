@@ -1,0 +1,91 @@
+# Hybrid Docker Compose stack for running BaaRai/ARTEX as a pluggable sidecar alongside KubbiAI.
+# Keeps ARTEX's database, runner, disposable workers, and egress-proxy strictly isolated from KubbiAI.
+#
+# Usage:
+#   export ARTEX_PG_PASSWORD="$(openssl rand -hex 24)"
+#   export ARTEX_RUNNER_TOKEN="$(openssl rand -hex 32)"
+#   docker compose -f deploy/artex/docker-compose.kubbiai.yml --profile build-only pull
+#   docker compose -f deploy/artex/docker-compose.kubbiai.yml up -d
+#   docker compose -f deploy/artex/docker-compose.kubbiai.yml logs artex | grep "Setup token"
+
+services:
+  artex-postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: artex
+      POSTGRES_DB: artex
+      POSTGRES_PASSWORD: "${ARTEX_PG_PASSWORD:?Set ARTEX_PG_PASSWORD}"
+    volumes:
+      - artex-pg-data:/var/lib/postgresql/data
+    networks:
+      - artex-internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artex -d artex"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  artex:
+    image: "ghcr.io/baarai/artex:${ARTEX_IMAGE_TAG:-0.7.1}"
+    restart: unless-stopped
+    depends_on:
+      artex-postgres:
+        condition: service_healthy
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      # Bind to loopback only; KubbiAI or a private reverse proxy/edge executor calls it here.
+      - "127.0.0.1:8787:8787"
+    environment:
+      ARTEX_BIND_ADDR: "0.0.0.0"
+      ARTEX_SANDBOX: "required"
+      ARTEX_RUNNER_URL: "http://artex-runner:8789"
+      ARTEX_RUNNER_TOKEN: "${ARTEX_RUNNER_TOKEN:?Set ARTEX_RUNNER_TOKEN}"
+      ARTEX_PG_HOST: "artex-postgres"
+      ARTEX_PG_PORT: "5432"
+      ARTEX_PG_USER: "artex"
+      ARTEX_PG_PASSWORD: "${ARTEX_PG_PASSWORD}"
+      ARTEX_PG_DBNAME: "artex"
+      ARTEX_PG_SSLMODE: "disable"
+      ARTEX_JWT_KEY_DIR: "/app/keys"
+      # Optional: route ARTEX LLM calls through KubbiAI's OpenAI-compatible Model Gateway or your proxy.
+      OPENAI_API_BASE: "${ARTEX_OPENAI_API_BASE:-}"
+      OPENAI_API_KEY: "${ARTEX_OPENAI_API_KEY:-}"
+    volumes:
+      - artex-data:/app/data
+      - artex-keys:/app/keys
+    networks:
+      - artex-internal
+      - artex-runner-net
+
+  artex-runner:
+    image: "ghcr.io/baarai/artex-runner:${ARTEX_IMAGE_TAG:-0.7.1}"
+    restart: unless-stopped
+    environment:
+      ARTEX_RUNNER_TOKEN: "${ARTEX_RUNNER_TOKEN}"
+      ARTEX_WORKER_IMAGE: "ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.1}"
+      ARTEX_EGRESS_PROXY_IMAGE: "ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - artex-runner-net
+
+  artex-worker:
+    image: "ghcr.io/baarai/artex-worker:${ARTEX_IMAGE_TAG:-0.7.1}"
+    profiles: ["build-only"]
+
+  artex-egress-proxy:
+    image: "ghcr.io/baarai/artex-egress-proxy:${ARTEX_IMAGE_TAG:-0.7.1}"
+    profiles: ["build-only"]
+
+networks:
+  artex-internal:
+    internal: true
+  artex-runner-net:
+    internal: true
+
+volumes:
+  artex-pg-data:
+  artex-data:
+  artex-keys:

@@ -1,0 +1,192 @@
+# KubbiAI cluster code-runner pool: runs AI-generated Python/Bash jobs in one locked pod per job.
+#
+# Runner pods (namespace `kubbiai`) never execute user code directly: they long-poll the platform
+# and spawn an ephemeral pod in `kubbiai-jobs` with zero network access, no ServiceAccount token,
+# Pod Security `restricted`, and optional gVisor/Kata isolation. The ResourceQuota in `kubbiai-jobs`
+# caps cluster capacity; when full, `auto` placement falls back to personal container runners.
+#
+# Replace placeholders before applying. Generate the cluster pool token (`kbai_*`) in the KubbiAI
+# UI under Integrations -> Code Execution -> Generate token, then store it in a Secret:
+#   kubectl -n kubbiai create secret generic code-runner --from-file=token=./token
+# For sub-second job starts, also apply `warm-pool.yaml` (agent-sandbox SandboxWarmPool).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kubbiai-jobs
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# Cluster code execution capacity: maximum concurrent job pods and aggregate resources.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: code-jobs
+  namespace: kubbiai-jobs
+spec:
+  hard:
+    pods: "16"
+    limits.cpu: "16"
+    limits.memory: 8Gi
+    configmaps: "40"
+---
+# Job pods: deny all ingress and egress (including DNS). Code only sees its mounted input files.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: code-jobs-no-network
+  namespace: kubbiai-jobs
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress: []
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: code-runner
+  namespace: kubbiai
+  labels:
+    app.kubernetes.io/name: code-runner
+    app.kubernetes.io/part-of: kubbiai
+---
+# Least-privilege RBAC scoped strictly to the `kubbiai-jobs` namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: code-runner
+  namespace: kubbiai-jobs
+rules:
+  - apiGroups: [""]
+    resources: [pods, configmaps]
+    verbs: [create, get, delete, deletecollection]
+  - apiGroups: [""]
+    resources: [pods/log]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: code-runner
+  namespace: kubbiai-jobs
+subjects:
+  - kind: ServiceAccount
+    name: code-runner
+    namespace: kubbiai
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: code-runner
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: code-runner
+  namespace: kubbiai
+  labels:
+    app.kubernetes.io/name: code-runner
+    app.kubernetes.io/part-of: kubbiai
+spec:
+  replicas: 2 # Each runner pod drives up to --slots concurrent job pods
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: code-runner
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: code-runner
+        app.kubernetes.io/part-of: kubbiai
+    spec:
+      serviceAccountName: code-runner
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532 # distroless nonroot
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: runner
+          image: ghcr.io/kubbispace/kubbiai-code-runner:0.1.0 # built from Dockerfile.runner
+          args:
+            - --server=https://kubbiai.example.com
+            - --token-file=/run/secrets/code-runner/token
+            - --isolation=kubernetes
+            - --k8s-namespace=kubbiai-jobs
+            - --image=ghcr.io/kubbispace/kubbiai-sandbox:0.1.0 # built from Dockerfile.sandbox
+            # - --runtime-class=gvisor
+            # - --warm-pool=code-sandbox
+            - --slots=8
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: TMPDIR
+              value: /tmp
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: token
+              mountPath: /run/secrets/code-runner
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            medium: Memory
+            sizeLimit: 32Mi
+        - name: token
+          secret:
+            secretName: code-runner
+            defaultMode: 0400
+---
+# Runners: outbound access only to DNS, the KubbiAI HTTPS origin, and the Kubernetes API server.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: code-runner
+  namespace: kubbiai
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: code-runner
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx # namespace serving the KubbiAI gateway
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - ipBlock:
+            cidr: 10.96.0.1/32 # replace with `kubectl get endpoints kubernetes -n default`
+      ports:
+        - protocol: TCP
+          port: 6443
+        - protocol: TCP
+          port: 443

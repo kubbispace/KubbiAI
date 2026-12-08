@@ -1,0 +1,39 @@
+# KubbiAI hardened values overlay for BaaRai/ARTEX's official Helm chart (deploy/helm/artex).
+# Pin `images.tag` (or per-image `digest`) at install time; requires Kubernetes >= 1.31 + NetworkPolicy CNI.
+
+existingSecret: artex-secrets
+
+images:
+  # Set to a verified ARTEX release tag that includes the Kubernetes sandbox backend.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+panel:
+  env:
+    # Enforce disposable per-task sandbox pods; never disable in shared or production clusters.
+    ARTEX_SANDBOX: "required"
+    ARTEX_RUNNER_BACKEND: "kubernetes"
+  resources:
+    requests:
+      cpu: 250m
+      memory: 512Mi
+    limits:
+      cpu: "2"
+      memory: 4Gi
+  service:
+    # Keep internal to the cluster; reach via internal TLS ingress/mesh or KubbiAI's edge tool-executor.
+    type: ClusterIP
+    port: 8787
+
+runner:
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 1Gi
+
+# Restrict panel ingress strictly to KubbiAI's gateway / edge tool-executor namespace.
+networkPolicy:
+  enabled: true

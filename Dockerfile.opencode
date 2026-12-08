@@ -1,0 +1,16 @@
+ARG BASE_IMAGE=kubbiai:0.1.0
+
+FROM python:3.14-slim AS runtime
+ARG TARGETARCH=amd64
+WORKDIR /build
+COPY config/opencode-artifacts.json config/opencode-artifacts.json
+COPY scripts/package_cli.py scripts/package_cli.py
+RUN python scripts/package_cli.py --target linux-${TARGETARCH} --runtime-only --output /runtime
+
+FROM ${BASE_IMAGE}
+COPY --from=runtime /runtime/opencode /usr/local/bin/opencode
+USER root
+RUN install -d -o 10001 -g 10001 /var/lib/kubbiai-opencode /workspace
+USER 10001:10001
+RUN opencode --version
+CMD ["opencode-runtime"]

@@ -1,0 +1,122 @@
+# CrowdStrike Falcon (EDR) — alerts as items with SLA (ADR 0009).
+# Same reading as Elastic's production integration (packages/crowdstrike, data_stream alert, CEL):
+# POST /alerts/combined/alerts/v1 paginated by `after`, cursor on updated_timestamp with an inclusive
+# ">=" (records sharing the boundary instant are read again and deduplicated), errors[] inside a 200
+# treated as failure. Rate limit and region list from FalconPy and the Sentinel CCP connector.
+id: crowdstrike
+version: 1
+name: CrowdStrike Falcon (EDR)
+category: EDR
+summary: Turn Falcon alerts into tracked items with SLAs.
+item_type: incident
+permissions: "API client with the Alerts: Read scope."
+
+config:
+  base_url:
+    label: API region
+    type: url
+    hint: Must match your Falcon console region.
+    default: https://api.crowdstrike.com
+    options:
+      - {value: "https://api.crowdstrike.com", label: "US-1"}
+      - {value: "https://api.us-2.crowdstrike.com", label: "US-2"}
+      - {value: "https://api.us-3.crowdstrike.com", label: "US-3"}
+      - {value: "https://api.eu-1.crowdstrike.com", label: "EU-1"}
+      - {value: "https://api.laggar.gcw.crowdstrike.com", label: "US-GOV-1"}
+      - {value: "https://api.us-gov-2.crowdstrike.mil", label: "US-GOV-2"}
+  client_id:
+    label: Client ID
+    type: string
+    pattern: "^[A-Za-z0-9]{1,64}$"
+  client_secret:
+    label: Client secret
+    type: secret
+
+base_url: "${config.base_url}"
+
+auth:
+  type: oauth2_client_credentials
+  token_path: /oauth2/token
+  client_id: "${config.client_id}"
+  client_secret: "${secrets.client_secret}"
+  # FalconPy renews 120 s before expiry (tokens last ~1799 s).
+  refresh_skew_seconds: 120
+
+http:
+  timeout_seconds: 30
+  retries: 4
+  rate_limit: {header: X-RateLimit-RetryAfter, format: unix_seconds}
+  success_when: {path: errors, op: empty}
+  error_code_path: errors.0.code
+
+schedule:
+  every_seconds: 60
+  lookback_seconds: 120
+  first_run_seconds: 86400
+
+streams:
+  - id: alerts
+    request:
+      method: POST
+      path: /alerts/combined/alerts/v1
+      body:
+        limit: 500
+        sort: "updated_timestamp|asc"
+        filter: "updated_timestamp:>='${window.start|rfc3339|fql_str}'"
+    paginate:
+      type: token
+      token_path: meta.pagination.after
+      inject: {in: body, name: after}
+      max_pages: 20
+    records: resources
+    cursor: updated_timestamp
+
+record:
+  key: composite_id
+  version: [updated_timestamp, status]
+
+mapping:
+  uid: composite_id
+  title: {first_of: [display_name, name]}
+  desc: description
+  src_url: falcon_host_link
+  created_time: created_timestamp
+  modified_time: updated_timestamp
+  severity_id:
+    path: severity_name
+    lookup: {informational: 1, low: 2, medium: 3, high: 4, critical: 5}
+    ci: true
+    # Without a name, the score in bands of 20 (Elastic's pipeline, default.yml 1643-1693).
+    else: {path: severity, ranges: [[80, 5], [60, 4], [40, 3], [20, 2], [0, 1]]}
+    default: 0
+  status: status
+  status_id: {path: status, lookup: {new: 1, reopened: 1, in_progress: 2, closed: 4}, default: 99}
+  risk_score: severity
+  rule_name: name
+  rule_uid: pattern_id
+  rule_type: type
+  product: product
+  device_hostname: {first_of: [device.hostname, hostname, host_name]}
+  device_ip: device.local_ip
+  user_name: user_name
+  attacks:
+    each: mitre_attack
+    tactic_uid: tactic_id
+    tactic_name: tactic
+    technique_uid: technique_id
+    technique_name: technique
+    only_mitre: true
+  observables:
+    - {name: SHA-256, path: sha256}
+    - {name: Command line, path: cmdline}
+    - {name: File, path: filepath}
+
+# ADR 0010 — the same gateway block as every connector: the Falcon's alert reads take their turn in
+# the detections lane, and future actions (host lookup, containment) will queue behind these limits.
+limits:
+  concurrency: {default: 4, min: 1, max: 16}
+  per_user: {default: 3, min: 1, max: 10}
+  per_team: {default: 20, min: 1, max: 100}
+  queue_wait_seconds: {default: 120, min: 10, max: 600}
+signals:
+  backpressure: [429, 503]

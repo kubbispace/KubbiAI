@@ -1,0 +1,77 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "kubbiai"
+version = "0.1.0"
+description = "Open-source AI agent platform for Kubernetes with tool gateway, cluster workers, user-owned skills, and isolated sandboxes"
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.12"
+dependencies = [
+  "anyio>=4,<5",
+  "fastapi>=0.115,<1",
+  "httpx>=0.28,<1",
+  "pydantic-settings>=2.7,<3",
+  "PyJWT[crypto]>=2.10,<3",
+  # OpenAPI specs of platform connectors may be YAML (parsed with a SafeLoader without aliases).
+  "pyyaml>=6,<7",
+  # Knowledge library: PDF (BSD) and DOCX (MIT) conversion, multipart uploads (Apache-2.0).
+  "pypdf>=7.3,<8",
+  "python-docx>=1.2,<2",
+  "python-multipart>=0.0.20,<1",
+  "sqlalchemy>=2.0,<3",
+  "psycopg[binary]>=3.2,<4",
+  "uvicorn>=0.34,<1",
+]
+
+[project.optional-dependencies]
+# Libraries for the agent's isolated Python sandbox (job results, parquet artifacts).
+sandbox = [
+  "duckdb>=2.0,<3",
+  "numpy>=2.3,<3",
+  "pandas>=2.3,<4",
+  "pip>=25,<27",
+  "pyarrow>=21,<30",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8,<10",
+    "pytest-asyncio>=0.25,<2",
+    "ruff>=0.11",
+    "pyyaml>=6",
+    "bandit[toml]==1.9.4",
+    "pytest-cov>=6,<8",
+    "pre-commit>=4,<5",
+]
+
+[project.scripts]
+kubbiai = "kubbiai.cli:main"
+kubbi = "kubbi.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/kubbiai", "src/kubbi"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "PERF"]
+
+[tool.bandit]
+exclude_dirs = ["tests", ".venv", ".local", "node_modules"]
+
+[tool.coverage.run]
+branch = true
+source = ["kubbiai"]
+
+[tool.coverage.report]
+fail_under = 70
+show_missing = true

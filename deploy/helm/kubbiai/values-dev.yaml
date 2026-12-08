@@ -1,0 +1,63 @@
+# Example development / staging values for standard Kubernetes (kind, k3s, minikube, or dev cluster).
+# Create the referenced ConfigMap and Secrets before installing:
+#   kubectl -n kubbiai create configmap kubbiai-policy --from-file=policy.json=config/policy.example.json
+#   kubectl -n kubbiai create secret generic kubbiai-database \
+#     --from-literal=KUBBI_DATABASE_URL='postgresql+psycopg://kubbiai:CHANGE_ME@kubbiai-postgres:5432/kubbiai'
+#   kubectl -n kubbiai create secret generic kubbiai-executor-zone-dev --from-file=token=./zone-dev.token
+
+image:
+  repository: ghcr.io/kubbispace/kubbiai
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+api:
+  enabled: true
+  replicas: 1
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+oidc:
+  issuer: https://keycloak.dev.example.com/realms/kubbiai
+  jwksUrl: https://keycloak.dev.example.com/realms/kubbiai/protocol/openid-connect/certs
+  audience: kubbiai
+  clientId: kubbiai-dev
+  subjectClaim: sub
+
+toolGateway:
+  backend: direct
+  policyConfigMap: kubbiai-policy
+  zone: zone-dev
+
+database:
+  existingSecret: kubbiai-database
+  secretKey: KUBBI_DATABASE_URL
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "360"
+  hosts:
+    - host: kubbiai-api.dev.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+
+toolExecutor:
+  enabled: true
+  replicas: 1
+  zones:
+    - zone-dev
+  platformUrl: https://kubbiai.dev.example.com
+  existingTokenSecret: kubbiai-executor-zone-dev
+  networkPolicy:
+    enabled: false
+
+networkPolicy:
+  enabled: false

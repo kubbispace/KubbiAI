@@ -1,0 +1,143 @@
+{{- if eq .Values.runtimeEngine "pi" }}
+{{- $root := . }}
+{{- range $workspace := .Values.workspaces }}
+{{- $secret := "" }}
+{{- range $root.Values.piPools }}{{ if and (eq .id $workspace.isolationGroup) .sandboxSecret }}{{ $secret = .sandboxSecret }}{{ end }}{{ end }}
+{{- if $secret }}
+{{- $name := printf "%s-sandbox-%s" $root.Release.Name $workspace.id }}
+# Isolated sandbox for one workspace owner: dedicated pod and persistent /tmp volume,
+# no Kubernetes service account token, egress restricted to the gateway and optional allowlist.
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $name }}-tmp
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ $root.Release.Name }}
+  {{- if $root.Values.persistence.retain }}
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if $root.Values.storageClass }}
+  storageClassName: {{ $root.Values.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $root.Values.sandboxStorage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ $root.Release.Name }}
+spec:
+  selector:
+    app: {{ $name }}
+  ports:
+    - name: http
+      port: 8095
+      targetPort: 8095
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ $root.Release.Name }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ $name }}
+  template:
+    metadata:
+      annotations:
+        kubbiai/rollout-revision: {{ $root.Values.rolloutRevision | quote }}
+      labels:
+        app: {{ $name }}
+        app.kubernetes.io/part-of: kubbiai
+        kubbiai-gateway: {{ $root.Release.Name }}
+        role: sandbox
+        kubbiai-workspace: {{ $workspace.id }}
+    spec:
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 5
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: sandbox
+          image: "{{ $root.Values.image.repository }}:{{ $root.Values.image.tag }}"
+          args:
+            - sandbox
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8095"
+            - --key-file
+            - /run/sandbox/sandbox-key
+            - --work
+            - /work
+            - --data
+            - /tmp
+            - --retention-days
+            - {{ $root.Values.sandboxRetentionDays | quote }}
+            - --gateway-url
+            - "http://{{ $root.Release.Name }}-gateway:8081"
+            - --reap-strays
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources: {{ toYaml $root.Values.sandboxResources | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8095
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+          volumeMounts:
+            - {name: key, mountPath: /run/sandbox, readOnly: true}
+            - {name: work, mountPath: /work}
+            - {name: tmp, mountPath: /tmp}
+      volumes:
+        - name: key
+          secret:
+            secretName: {{ $secret }}
+            defaultMode: 0440
+            items:
+              - {key: sandbox-key, path: sandbox-key}
+        - name: work
+          emptyDir:
+            medium: Memory
+            sizeLimit: 64Mi
+        - name: tmp
+          persistentVolumeClaim:
+            claimName: {{ $name }}-tmp
+{{- end }}
+{{- end }}
+{{- end }}

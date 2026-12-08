@@ -1,0 +1,30 @@
+{{- $root := . }}
+{{- if not .Values.workspaces }}{{ fail "configure at least one workspace" }}{{ end }}
+{{- if and (not .Values.persistence.createRuntimeWhenDisabled) (not .Values.persistence.retain) }}
+{{- fail "omitting disabled runtime PVCs requires persistence.retain=true" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-workspaces
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ .Release.Name }}
+data:
+  workspaces.json: |
+    [
+    {{- range $index, $workspace := .Values.workspaces }}
+    {{- $sandbox := "" }}
+    {{- if eq $root.Values.runtimeEngine "pi" }}
+    {{- range $root.Values.piPools }}{{ if and (eq .id $workspace.isolationGroup) .sandboxSecret }}{{ $sandbox = .id }}{{ end }}{{ end }}
+    {{- end }}
+    {{- if $index }},{{ end }}
+      {"id": {{ $workspace.id | toJson }}, "subject": {{ $workspace.subject | toJson }},
+       "asset_id": {{ $workspace.assetId | toJson }}, "public_url": {{ $workspace.publicUrl | toJson }},
+       "upstream_url": "http://{{ $root.Release.Name }}-{{ if eq $root.Values.runtimeEngine "pi" }}pi-{{ required "workspace.isolationGroup is required for Pi" $workspace.isolationGroup }}{{ else }}{{ $workspace.id }}{{ end }}:4096",
+       "password_file": "/run/workspaces/{{ $workspace.id }}/server-password",
+       "mcp_key_file": "/run/workspaces/{{ $workspace.id }}/mcp-key",
+       "directory": "/workspace", "engine": {{ $root.Values.runtimeEngine | toJson }}, "isolation_group": {{ default nil $workspace.isolationGroup | toJson }}, "model": {{ required "model.name is required" $root.Values.model.name | toJson }}
+       {{- if $sandbox }}, "sandbox_url": "http://{{ $root.Release.Name }}-sandbox-{{ $workspace.id }}:8095", "sandbox_key_file": "/run/sandbox/{{ $sandbox }}/sandbox-key"{{ end }}}
+    {{- end }}
+    ]

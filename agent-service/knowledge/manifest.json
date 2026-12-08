@@ -1,0 +1,36 @@
+{
+  "agent": "kubbiai-agent",
+  "version": "0.1.0",
+  "resources": [
+    {
+      "id": "skill/kubbi-operational-context",
+      "path": "skills/kubbi-operational-context/SKILL.md",
+      "title": "KubbiAI Operational Context",
+      "description": "KubbiAI Tool Gateway, read vs. approval-gated write actions, and Kubernetes cluster/zone tool executors.",
+      "kind": "skill",
+      "sources": [
+        "KubbiAI runtime documentation (v0.1.0)."
+      ]
+    },
+    {
+      "id": "skill/kubbi-sandbox-sdk",
+      "path": "skills/kubbi-sandbox-sdk/SKILL.md",
+      "title": "KubbiAI Sandbox SDK & CLI",
+      "description": "Chained queries in Python or Bash with the `kubbi` SDK and CLI, 7-day persistent /tmp storage, and offline HTML dashboards.",
+      "kind": "skill",
+      "sources": [
+        "KubbiAI sandbox SDK (src/kubbi and src/kubbiai/gateway_sandbox.py)."
+      ]
+    },
+    {
+      "id": "kubbi/tool-gateway",
+      "path": "skills/kubbi-operational-context/references/tool-gateway.md",
+      "title": "KubbiAI Tool Gateway & Cluster Zone Executors",
+      "description": "Architecture of the Tool Gateway, approval workflow, outbound-only cluster/zone executors, multi-zone fan-out, and code runners.",
+      "kind": "reference",
+      "sources": [
+        "KubbiAI Tool Gateway and executor specification (v0.1.0)."
+      ]
+    }
+  ]
+}

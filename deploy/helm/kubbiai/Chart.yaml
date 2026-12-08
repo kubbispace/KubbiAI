@@ -1,0 +1,6 @@
+apiVersion: v2
+name: kubbiai
+description: KubbiAI control plane API and Kubernetes cluster/zone tool executor
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

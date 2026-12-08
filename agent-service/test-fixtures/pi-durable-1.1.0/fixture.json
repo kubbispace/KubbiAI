@@ -1,0 +1,14 @@
+{
+  "piDurable": "1.1.0",
+  "answered": {
+    "workspace": "a",
+    "session": "ses_0205315dfd7740a4a67bafadf973d682",
+    "request": "legacy-a-1"
+  },
+  "interrupted": {
+    "workspace": "b",
+    "session": "ses_6a1b23775d1e4063b9740f9e06e1f9db",
+    "request": "legacy-b-1",
+    "operation": "00885a2e3327987f1d1a29418828ed23e9177797f0f123287a7c0b8d8b8b6091"
+  }
+}

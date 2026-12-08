@@ -1,0 +1,397 @@
+{{- $root := . }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ .Release.Name }}-gateway
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ .Release.Name }}
+    role: gateway
+  {{- if .Values.persistence.retain }}
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if .Values.storageClass }}
+  storageClassName: {{ .Values.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.gatewayStorage }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-gateway
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ .Release.Name }}
+    role: gateway
+spec:
+  selector:
+    app: {{ .Release.Name }}-gateway
+  ports:
+    - name: http
+      port: 8081
+      targetPort: 8081
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-gateway
+  labels:
+    app.kubernetes.io/part-of: kubbiai
+    kubbiai-gateway: {{ .Release.Name }}
+    role: gateway
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-gateway
+  template:
+    metadata:
+      annotations:
+        checksum/workspaces: {{ include (print .Template.BasePath "/workspaces.yaml") . | sha256sum }}
+        kubbiai/rollout-revision: {{ .Values.rolloutRevision | quote }}
+      labels:
+        app: {{ .Release.Name }}-gateway
+        app.kubernetes.io/part-of: kubbiai
+        kubbiai-gateway: {{ .Release.Name }}
+        role: gateway
+    spec:
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      {{- if or .Values.toolGateway.modelIdentity.anthropic.enabled .Values.toolGateway.modelIdentity.openai.enabled }}
+      serviceAccountName: {{ .Release.Name }}-gateway
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: migrate
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [gateway-migrate]
+          securityContext: &security
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env: &gatewayEnv
+            - {name: KUBBI_MODE, value: production}
+            - {name: KUBBI_AUTH_PROVIDER, value: oidc}
+            - {name: KUBBI_TOOL_BACKEND, value: {{ .Values.toolGateway.backend | quote }}}
+            - {name: KUBBI_POLICY_FILE, value: /etc/kubbiai/policy.json}
+            - {name: KUBBI_ISSUER, value: {{ required "oidc.issuer is required" .Values.oidc.issuer | quote }}}
+            - {name: KUBBI_AUDIENCE, value: {{ required "oidc.audience is required" .Values.oidc.audience | quote }}}
+            - {name: KUBBI_SUBJECT_CLAIM, value: {{ .Values.oidc.subjectClaim | quote }}}
+            {{- if .Values.oidc.jwksUrl }}
+            - {name: KUBBI_JWKS_URL, value: {{ .Values.oidc.jwksUrl | quote }}}
+            {{- else if .Values.oidc.existingSecret }}
+            - {name: KUBBI_JWKS_FILE, value: /run/oidc/jwks.json}
+            {{- else }}
+            {{- fail "configure oidc.jwksUrl or oidc.existingSecret (containing jwks.json)" }}
+            {{- end }}
+            - {name: KUBBI_API_URL, value: {{ required "apiUrl is required" .Values.apiUrl | quote }}}
+            - {name: KUBBI_GATEWAY_MODE, value: production}
+            - {name: KUBBI_GATEWAY_PUBLIC_URL, value: {{ required "publicUrl is required" .Values.publicUrl | quote }}}
+            - {name: KUBBI_GATEWAY_WORKSPACES_FILE, value: /etc/workspaces/workspaces.json}
+            {{- if .Values.database.existingSecret }}
+            - name: KUBBI_GATEWAY_DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.database.existingSecret }}
+                  key: {{ .Values.database.secretKey }}
+            {{- else }}
+            - {name: KUBBI_GATEWAY_DATABASE_URL, value: "sqlite:////var/lib/gateway/gateway.db"}
+            {{- end }}
+            - {name: KUBBI_GATEWAY_ENCRYPTION_KEY_FILE, value: /run/gateway/encryption-key}
+            - {name: KUBBI_GATEWAY_PLATFORM_OBJECT_DIR, value: /var/lib/gateway/objects}
+            {{- if .Values.oidc.confidential }}
+            - {name: KUBBI_GATEWAY_OIDC_CLIENT_SECRET_FILE, value: {{ if .Values.oidc.existingSecret }}/run/oidc/oidc-client-secret{{ else }}/run/gateway/oidc-client-secret{{ end }}}
+            {{- end }}
+            - {name: KUBBI_GATEWAY_OIDC_CLIENT_ID, value: {{ required "oidc.clientId is required" .Values.oidc.clientId | quote }}}
+            - {name: KUBBI_GATEWAY_AUTHORIZATION_URL, value: {{ required "oidc.authorizationUrl is required" .Values.oidc.authorizationUrl | quote }}}
+            - {name: KUBBI_GATEWAY_TOKEN_URL, value: {{ required "oidc.tokenUrl is required" .Values.oidc.tokenUrl | quote }}}
+            - {name: KUBBI_GATEWAY_SCOPES, value: {{ .Values.oidc.scopes | quote }}}
+            - {name: KUBBI_GATEWAY_MODEL_ENABLED, value: {{ .Values.model.enabled | quote }}}
+            {{- if .Values.toolGateway.platformAdmins }}
+            - {name: KUBBI_GATEWAY_PLATFORM_ADMINS, value: {{ .Values.toolGateway.platformAdmins | toJson | quote }}}
+            {{- end }}
+            {{- if .Values.toolGateway.platformModel.url }}
+            - {name: KUBBI_GATEWAY_PLATFORM_MODEL_URL, value: {{ .Values.toolGateway.platformModel.url | quote }}}
+            - {name: KUBBI_GATEWAY_PLATFORM_MODEL, value: {{ required "toolGateway.platformModel.name is required when url is set" .Values.toolGateway.platformModel.name | quote }}}
+            {{- if .Values.toolGateway.platformModel.existingSecret }}
+            - {name: KUBBI_GATEWAY_PLATFORM_MODEL_KEY_FILE, value: /run/platform-model/model-key}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.caSecret }}
+            - {name: KUBBI_CA_BUNDLE, value: /run/ca/ca.pem}
+            {{- end }}
+            {{- if .Values.toolGateway.modelIdentity.anthropic.enabled }}
+            - {name: KUBBI_GATEWAY_PLATFORM_ANTHROPIC_IDENTITY_TOKEN_FILE, value: /run/model-identity/anthropic/token}
+            {{- end }}
+            {{- if .Values.toolGateway.modelIdentity.openai.enabled }}
+            - {name: KUBBI_GATEWAY_PLATFORM_OPENAI_IDENTITY_TOKEN_FILE, value: /run/model-identity/openai/token}
+            {{- end }}
+          volumeMounts: &gatewayMounts
+            - {name: state, mountPath: /var/lib/gateway}
+            - {name: tmp, mountPath: /tmp}
+            - {name: policy, mountPath: /etc/kubbiai, readOnly: true}
+            - {name: workspaces, mountPath: /etc/workspaces, readOnly: true}
+            {{- if .Values.oidc.existingSecret }}
+            - {name: oidc, mountPath: /run/oidc, readOnly: true}
+            {{- end }}
+            - {name: gateway, mountPath: /run/gateway, readOnly: true}
+            {{- if .Values.toolGateway.platformModel.existingSecret }}
+            - {name: platform-model, mountPath: /run/platform-model, readOnly: true}
+            {{- end }}
+            {{- if .Values.caSecret }}
+            - {name: ca, mountPath: /run/ca, readOnly: true}
+            {{- end }}
+            {{- if or .Values.toolGateway.modelIdentity.anthropic.enabled .Values.toolGateway.modelIdentity.openai.enabled }}
+            - {name: model-identity, mountPath: /run/model-identity, readOnly: true}
+            {{- end }}
+            {{- range .Values.workspaces }}
+            - {name: {{ .id }}-credentials, mountPath: "/run/workspaces/{{ .id }}", readOnly: true}
+            {{- end }}
+            {{- if eq .Values.runtimeEngine "pi" }}
+            {{- range .Values.piPools }}
+            {{- if .sandboxSecret }}
+            - {name: sandbox-{{ .id }}, mountPath: "/run/sandbox/{{ .id }}", readOnly: true}
+            {{- end }}
+            {{- end }}
+            {{- end }}
+      containers:
+        - name: gateway
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: [gateway, --host, "0.0.0.0"]
+          securityContext: *security
+          env: *gatewayEnv
+          volumeMounts: *gatewayMounts
+          resources: {{ toYaml .Values.gatewayResources | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: 8081
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ .Release.Name }}-gateway
+        - name: tmp
+          emptyDir:
+            sizeLimit: 32Mi
+        - name: policy
+          configMap:
+            name: {{ required "toolGateway.policyConfigMap is required" .Values.toolGateway.policyConfigMap }}
+        - name: workspaces
+          configMap:
+            name: {{ .Release.Name }}-workspaces
+        {{- if .Values.oidc.existingSecret }}
+        - name: oidc
+          secret:
+            secretName: {{ .Values.oidc.existingSecret }}
+            defaultMode: 0440
+        {{- end }}
+        - name: gateway
+          secret:
+            secretName: {{ required "gatewaySecret is required" .Values.gatewaySecret }}
+            defaultMode: 0440
+        {{- if .Values.toolGateway.platformModel.existingSecret }}
+        - name: platform-model
+          secret:
+            secretName: {{ .Values.toolGateway.platformModel.existingSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- with .Values.toolGateway.modelIdentity }}
+        {{- if or .anthropic.enabled .openai.enabled }}
+        # Vendor-audience tokens only (docs/model-credentials.md); never a Kubernetes API credential.
+        - name: model-identity
+          projected:
+            defaultMode: 0440
+            sources:
+              {{- if .anthropic.enabled }}
+              - serviceAccountToken:
+                  path: anthropic/token
+                  audience: {{ .anthropic.audience | quote }}
+                  expirationSeconds: {{ .expirationSeconds }}
+              {{- end }}
+              {{- if .openai.enabled }}
+              - serviceAccountToken:
+                  path: openai/token
+                  audience: {{ .openai.audience | quote }}
+                  expirationSeconds: {{ .expirationSeconds }}
+              {{- end }}
+        {{- end }}
+        {{- end }}
+        {{- if .Values.caSecret }}
+        - name: ca
+          secret:
+            secretName: {{ .Values.caSecret }}
+            defaultMode: 0440
+        {{- end }}
+        {{- range .Values.workspaces }}
+        - name: {{ .id }}-credentials
+          secret:
+            secretName: {{ required "workspace.secret is required" .secret }}
+            defaultMode: 0440
+            items:
+              - {key: server-password, path: server-password}
+              - {key: mcp-key, path: mcp-key}
+        {{- end }}
+        {{- if eq .Values.runtimeEngine "pi" }}
+        {{- range .Values.piPools }}
+        {{- if .sandboxSecret }}
+        - name: sandbox-{{ .id }}
+          secret:
+            secretName: {{ .sandboxSecret }}
+            defaultMode: 0440
+            items:
+              - {key: sandbox-key, path: sandbox-key}
+        {{- end }}
+        {{- end }}
+        {{- end }}
+{{- if eq .Values.runtimeEngine "opencode" }}
+{{- range .Values.workspaces }}
+{{- if or $root.Values.model.enabled $root.Values.persistence.createRuntimeWhenDisabled }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $root.Release.Name }}-{{ .id }}
+  {{- if $root.Values.persistence.retain }}
+  annotations:
+    helm.sh/resource-policy: keep
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+  {{- end }}
+spec:
+  accessModes: [ReadWriteOnce]
+  {{- if $root.Values.storageClass }}
+  storageClassName: {{ $root.Values.storageClass | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $root.Values.runtimeStorage }}
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $root.Release.Name }}-{{ .id }}
+spec:
+  selector:
+    app: {{ $root.Release.Name }}-{{ .id }}
+  ports:
+    - name: http
+      port: 4096
+      targetPort: 4096
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $root.Release.Name }}-{{ .id }}
+spec:
+  replicas: {{ if $root.Values.model.enabled }}1{{ else }}0{{ end }}
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: {{ $root.Release.Name }}-{{ .id }}
+  template:
+    metadata:
+      annotations:
+        kubbiai/rollout-revision: {{ $root.Values.rolloutRevision | quote }}
+      labels:
+        app: {{ $root.Release.Name }}-{{ .id }}
+        app.kubernetes.io/part-of: kubbiai
+        kubbiai-gateway: {{ $root.Release.Name }}
+        role: runtime
+    spec:
+      {{- with $root.Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: opencode
+          image: "{{ $root.Values.runtimeImage.repository }}:{{ $root.Values.runtimeImage.tag }}"
+          args: [opencode-runtime]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources: {{ toYaml $root.Values.runtimeResources | nindent 12 }}
+          env:
+            - {name: KUBBI_OPENCODE_ENABLED, value: {{ $root.Values.model.enabled | quote }}}
+            - {name: KUBBI_OPENCODE_WORKSPACE_ID, value: {{ .id | quote }}}
+            - {name: KUBBI_OPENCODE_ASSET_ID, value: {{ .assetId | quote }}}
+            - {name: KUBBI_OPENCODE_MCP_URL, value: "http://{{ $root.Release.Name }}-gateway:8081/kubbi/mcp/{{ .id }}"}
+            - {name: KUBBI_OPENCODE_MODEL_URL, value: {{ required "model.url is required" $root.Values.model.url | quote }}}
+            - {name: KUBBI_OPENCODE_MODEL, value: {{ $root.Values.model.name | quote }}}
+            {{- if $root.Values.caSecret }}
+            - {name: KUBBI_OPENCODE_CA_BUNDLE, value: /run/ca/ca.pem}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 4096
+          readinessProbe:
+            exec:
+              command: [test, -f, /var/lib/kubbiai-opencode/ready]
+            initialDelaySeconds: 5
+          volumeMounts:
+            - {name: state, mountPath: /var/lib/kubbiai-opencode}
+            - {name: workspace, mountPath: /workspace}
+            - {name: tmp, mountPath: /tmp}
+            - {name: credentials, mountPath: /run/opencode, readOnly: true}
+            {{- if $root.Values.caSecret }}
+            - {name: ca, mountPath: /run/ca, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ $root.Release.Name }}-{{ .id }}
+        - name: workspace
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 256Mi
+        - name: credentials
+          secret:
+            secretName: {{ .secret }}
+            defaultMode: 0440
+        {{- if $root.Values.caSecret }}
+        - name: ca
+          secret:
+            secretName: {{ $root.Values.caSecret }}
+            defaultMode: 0440
+        {{- end }}
+{{- end }}
+{{- end }}

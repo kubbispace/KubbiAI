@@ -1,0 +1,37 @@
+.venv/
+.local/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+*.db
+*.db-*
+.env
+.env.*
+!.env.example
+dist/
+build/
+*.egg-info/
+node_modules/
+# Platform SPA build (vite build from web/).
+src/kubbiai/static/app/
+*.pem
+*.token
+credentials*.json
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+
+# OpenTofu local working state and operator-specific values. Commit provider locks.
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfvars
+*.tfvars.json
+crash.log
+
+# SQLite transient files next to committed fixtures
+agent-service/test-fixtures/**/*.sqlite-shm
+agent-service/test-fixtures/**/*.sqlite-wal

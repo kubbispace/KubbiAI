@@ -1,0 +1,9 @@
+# Cluster code runner: with --isolation kubernetes it spawns ephemeral job pods with no network access.
+FROM docker.io/library/golang:1.27-trixie AS cli
+WORKDIR /src
+COPY cli/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /kubbi .
+
+FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=cli /kubbi /usr/local/bin/kubbi
+ENTRYPOINT ["/usr/local/bin/kubbi", "runner"]

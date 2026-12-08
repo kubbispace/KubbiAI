@@ -1,0 +1,9 @@
+{
+  "tenants": {
+    "client-a": {
+      "region": "us-1",
+      "cid": "11111111111111111111111111111111",
+      "credential_file": "/run/harness-falcon/client-a.json"
+    }
+  }
+}

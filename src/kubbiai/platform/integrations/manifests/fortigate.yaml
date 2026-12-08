@@ -1,0 +1,109 @@
+# Fortinet FortiGate (FortiOS REST API) — ADR 0010, an action-only connector.
+# - Bearer token of a REST API administrator, VDOM in the query (`?vdom=`), JSON answers with
+#   `"status": "success"`.
+# - Blocking uses the "banned IP" quarantine (monitor API `user/banned/add_users`): one call, an
+#   expiry, no read-modify-write of an address group. XSOAR's FortiGate integration edits groups by
+#   reading the whole member list and writing it back, with no lock: concurrent edits can lose updates.
+#   Here every change waits for an approval and holds the device's only write slot.
+id: fortigate
+version: 1
+name: Fortinet FortiGate (FortiOS)
+category: Firewall
+summary: Firewall queries and expiring IP quarantine.
+permissions: "REST API token with read access and write access to user/banned."
+
+config:
+  base_url:
+    label: FortiGate management URL
+    type: url
+    placeholder: https://fgt01.zone-1.example.com
+  vdom:
+    label: VDOM
+    type: string
+    default: root
+    pattern: "^[A-Za-z0-9_-]{1,31}$"
+  api_key:
+    label: REST API token
+    type: secret
+
+base_url: "${config.base_url}"
+
+auth:
+  type: api_key_header
+  header: Authorization
+  prefix: Bearer
+  value: "${secrets.api_key}"
+
+http:
+  timeout_seconds: 30
+
+limits:
+  concurrency: {default: 4, min: 1, max: 12}
+  per_user: {default: 2, min: 1, max: 5}
+  per_team: {default: 10, min: 1, max: 50}
+  queue_wait_seconds: {default: 120, min: 10, max: 600}
+  writes_per_device: 1
+signals:
+  backpressure: [429, 503]
+
+actions:
+  system_status:
+    label: System status
+    request:
+      method: GET
+      path: /api/v2/monitor/system/status
+      query: {vdom: "${config.vdom}"}
+    success_when: {path: status, op: eq, value: success}
+    error_path: error
+    result: {keep: [version, serial, results]}
+  firewall_policies:
+    label: Firewall policies
+    request:
+      method: GET
+      path: /api/v2/cmdb/firewall/policy
+      query: {vdom: "${config.vdom}"}
+    success_when: {path: status, op: eq, value: success}
+    error_path: error
+    result: {keep: [results]}
+  banned_ips:
+    label: Quarantined IPs
+    request:
+      method: GET
+      path: /api/v2/monitor/user/banned
+      query: {vdom: "${config.vdom}"}
+    success_when: {path: status, op: eq, value: success}
+    error_path: error
+    result: {keep: [results]}
+  ban_ip:
+    label: Quarantine IP
+    description: Bans the IP on FortiGate for the requested duration (banned IP); expires automatically.
+    write: true
+    params:
+      ip:
+        type: string
+        pattern: "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$|^[0-9A-Fa-f:]{2,39}$"
+        hint: IPv4 or IPv6 address.
+      expiry_seconds: {type: integer, default: 3600, min: 60, max: 2592000, hint: "Up to 30 days."}
+    request:
+      method: POST
+      path: /api/v2/monitor/user/banned/add_users
+      query: {vdom: "${config.vdom}"}
+      body: {ip_addresses: ["${params.ip}"], expiry: "${params.expiry_seconds}"}
+    success_when: {path: status, op: eq, value: success}
+    error_path: error
+    result: {keep: [status, results]}
+  unban_ip:
+    label: Remove IP from quarantine
+    write: true
+    params:
+      ip:
+        type: string
+        pattern: "^((25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1?[0-9]?[0-9])$|^[0-9A-Fa-f:]{2,39}$"
+    request:
+      method: POST
+      path: /api/v2/monitor/user/banned/clear_users
+      query: {vdom: "${config.vdom}"}
+      body: {ip_addresses: ["${params.ip}"]}
+    success_when: {path: status, op: eq, value: success}
+    error_path: error
+    result: {keep: [status, results]}

@@ -1,0 +1,177 @@
+# KubbiAI Gateway Helm Chart values
+# Exposes the SPA (/kubbi/app), Platform API (/kubbi/platform/api), OIDC auth flows
+# (/kubbi/auth/start, /kubbi/login), approvals (/kubbi/approvals), and workspaces
+# (/kubbi/workspaces), along with managed Pi Durable agent runtimes and isolated sandboxes.
+
+image:
+  repository: ghcr.io/kubbispace/kubbiai
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+rolloutRevision: ""
+
+persistence:
+  # Retain PVCs on Helm uninstall or GitOps prune; regular backups are still required.
+  retain: false
+  # Keep disabled runtime PVCs created during initial provisioning. On StorageClasses with
+  # volumeBindingMode: WaitForFirstConsumer, either enable `model.enabled: true` or set
+  # `retain: true` and `createRuntimeWhenDisabled: false` so `helm install --wait` does not
+  # block on an unbound PVC with zero replicas.
+  createRuntimeWhenDisabled: true
+
+runtimeEngine: pi  # "pi" (recommended) or "opencode" (legacy dedicated runtime)
+
+piImage:
+  repository: ghcr.io/kubbispace/kubbiai-pi
+  tag: "0.1.0"
+
+runtimeImage:
+  repository: ghcr.io/kubbispace/kubbiai-opencode
+  tag: "0.1.0"
+
+# Pi Durable isolation pools:
+# - id: team-a
+#   modelSecret: kubbiai-model-team-a    # Secret key: model-key
+#   sandboxSecret: kubbiai-sandbox-a     # Optional Secret key: sandbox-key (enables python/bash sandbox)
+#   maxActive: 100
+#   maxPerWorkspace: 10
+piPools: []
+
+piResources:
+  requests:
+    cpu: 500m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 2Gi
+
+sandboxResources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 3Gi
+
+runtimeResources:
+  requests:
+    cpu: 250m
+    memory: 512Mi
+  limits:
+    cpu: "2"
+    memory: 1Gi
+
+gatewayResources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: "1"
+    memory: 512Mi
+
+# Gateway public origin (HTTPS) and internal KubbiAI API Service URL.
+publicUrl: ""  # Required: e.g. https://kubbiai.example.com
+apiUrl: ""     # Required: e.g. http://kubbiai-api.kubbiai.svc.cluster.local:8080 or https://api.kubbiai.example.com
+
+# Standard OpenID Connect (OIDC) configuration.
+oidc:
+  issuer: ""           # Required: exact OIDC issuer URL
+  jwksUrl: ""          # Standard OIDC JWKS URL (leave empty to read jwks.json from oidc.existingSecret)
+  audience: kubbiai    # Required: expected JWT audience
+  clientId: ""         # Required: OIDC client ID
+  subjectClaim: sub    # JWT subject claim ("sub" or "oid")
+  confidential: true   # Set false for a public PKCE client without client secret
+  authorizationUrl: "" # Required: OIDC authorization endpoint URL
+  tokenUrl: ""         # Required: OIDC token endpoint URL
+  scopes: "openid profile email"
+  # Optional Secret holding `oidc-client-secret` (when confidential=true) and/or `jwks.json`
+  # (when jwksUrl is empty). If unset, `oidc-client-secret` is read from `gatewaySecret`.
+  existingSecret: ""
+
+# KubbiAI Tool Gateway & Platform configuration.
+toolGateway:
+  backend: direct
+  policyConfigMap: ""  # Required: ConfigMap containing policy.json
+  platformAdmins: []   # Optional list of OIDC subjects granted platform admin access
+  platformModel:
+    url: ""            # Optional OpenAI-compatible model endpoint for Platform Chat / Tool Gateway
+    name: ""           # Model ID at platformModel.url
+    existingSecret: "" # Optional Secret containing key `model-key`
+  # Keyless model credentials (docs/model-credentials.md). Each enabled vendor gets a projected
+  # service account token with that vendor's audience, exchanged by the gateway for short-lived
+  # vendor tokens. These tokens cannot call the Kubernetes API (automountServiceAccountToken stays
+  # false). The gateway then runs as its own ServiceAccount, the subject you register at the vendor:
+  # system:serviceaccount:<namespace>:<release>-gateway
+  modelIdentity:
+    expirationSeconds: 3600
+    anthropic:
+      enabled: false
+      audience: https://api.anthropic.com
+    openai:
+      enabled: false
+      audience: https://api.openai.com/v1
+
+# Gateway encryption secret (required): must contain `encryption-key` (Fernet key),
+# and `oidc-client-secret` when oidc.confidential=true and oidc.existingSecret is unset.
+gatewaySecret: ""
+
+# Optional PostgreSQL DSN for gateway state; when unset, uses SQLite on the gateway PVC.
+database:
+  existingSecret: ""
+  secretKey: KUBBI_GATEWAY_DATABASE_URL
+
+# Optional custom CA bundle Secret (`ca.pem`), mounted into gateway and agent runtimes.
+caSecret: ""
+
+# Default LLM configuration for managed workspaces.
+model:
+  enabled: false  # Enable once an approved model endpoint and credentials are configured
+  url: ""
+  name: ""        # Format: provider/model (e.g. openai/gpt-4o-mini)
+  # Context window policy in tokens; unset values derive from a 32000-token window and 4096 max output.
+  contextWindow: null
+  maxOutputTokens: null
+  compactAtTokens: null
+  compactToTokens: null
+
+storageClass: ""
+gatewayStorage: 1Gi
+runtimeStorage: 2Gi
+sandboxStorage: 5Gi
+sandboxRetentionDays: 7
+
+# Standard Kubernetes Ingress exposing /kubbi/* (SPA, API, auth, approvals, workspaces).
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  # Recommended for nginx-ingress (SSE streaming):
+  #   nginx.ingress.kubernetes.io/proxy-buffering: "off"
+  #   nginx.ingress.kubernetes.io/proxy-read-timeout: "360"
+  hosts:
+    - host: kubbiai.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+# Authorized user workspaces. Never reuse a workspace id, upstream, or PVC for a different user.
+workspaces: []
+# - id: operator-a
+#   subject: "user-oidc-sub"
+#   assetId: cluster-prod-01
+#   isolationGroup: team-a
+#   publicUrl: https://kubbiai.example.com
+#   secret: kubbiai-ws-operator-a  # Secret keys: server-password, mcp-key
+
+networkPolicy:
+  enabled: true
+  cilium:
+    enabled: false
+    gatewayFqdnEgress: []  # [{hosts: [idp.example.com], ports: [443]}]
+    runtimeFqdnEgress: []  # Approved model provider endpoint(s) only
+    sandboxFqdnEgress: []  # Optional package index or API hosts reachable from user sandboxes
+  gatewayIngress: []       # Approved Ingress controller namespace/pods
+  gatewayEgress: []        # KubbiAI API Service, OIDC IdP, and optional PostgreSQL
+  runtimeEgress: []        # Approved model endpoint only

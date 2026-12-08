@@ -1,0 +1,40 @@
+image: {repository: ghcr.io/kubbispace/kubbiai, tag: "0.1.0"}
+runtimeEngine: pi
+piImage: {repository: ghcr.io/kubbispace/kubbiai-runtime, tag: "0.1.0"}
+publicUrl: https://ai.example.com
+apiUrl: http://kubbiai-api.kubbiai.svc.cluster.local:8080
+gatewaySecret: kubbiai-gateway
+toolGateway:
+  backend: direct
+  policyConfigMap: kubbiai-policy
+oidc:
+  issuer: https://idp.example.com/realms/kubbiai
+  jwksUrl: https://idp.example.com/realms/kubbiai/protocol/openid-connect/certs
+  audience: kubbiai
+  clientId: kubbiai-web
+  confidential: true
+  authorizationUrl: https://idp.example.com/realms/kubbiai/protocol/openid-connect/auth
+  tokenUrl: https://idp.example.com/realms/kubbiai/protocol/openid-connect/token
+  scopes: "openid email profile"
+model:
+  enabled: true
+  url: https://api.openai.com/v1
+  name: gpt-4o-mini
+piPools:
+  - id: default-team
+    modelSecret: default-team-model
+    maxActive: 100
+    maxPerWorkspace: 10
+workspaces:
+  - id: alice
+    subject: alice@example.com
+    assetId: host-a
+    publicUrl: https://ai.example.com
+    isolationGroup: default-team
+    secret: alice-runtime
+  - id: bob
+    subject: bob@example.com
+    assetId: host-b
+    publicUrl: https://ai.example.com
+    isolationGroup: default-team
+    secret: bob-runtime

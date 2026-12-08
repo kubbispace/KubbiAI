@@ -1,0 +1,38 @@
+{
+  "identities": {
+    "oidc:user/replace-with-subject@example.com": {
+      "kind": "human",
+      "enabled": false,
+      "grants": [
+        {
+          "tenant": "client-a",
+          "edge": "ZONE01",
+          "roles": [
+            "analyst"
+          ],
+          "tools": [
+            "elk.logs",
+            "elk.alerts",
+            "elk.rule_counts",
+            "elk.case_counts",
+            "crowdstrike.host"
+          ]
+        }
+      ]
+    }
+  },
+  "assets": [
+    {
+      "id": "client-a-host-01",
+      "tenant": "client-a",
+      "edge": "ZONE01",
+      "aid": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "cid": "11111111111111111111111111111111",
+      "label": "Replace with an inventory asset",
+      "enabled": false,
+      "hostname": "replace-with-canonical-hostname",
+      "inventory_id": "replace-with-cmdb-id",
+      "ip_address": "192.0.2.10"
+    }
+  ]
+}

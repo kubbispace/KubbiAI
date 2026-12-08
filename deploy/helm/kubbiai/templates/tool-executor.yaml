@@ -1,0 +1,147 @@
+{{- if .Values.toolExecutor.enabled }}
+{{- $zones := .Values.toolExecutor.zones }}
+{{- if not $zones }}
+{{- fail "toolExecutor.zones must contain at least one zone when toolExecutor.enabled is true" }}
+{{- end }}
+{{- $zoneArg := join "," $zones }}
+{{- $platformUrl := required "toolExecutor.platformUrl is required when toolExecutor.enabled is true" .Values.toolExecutor.platformUrl }}
+{{- $tokenSecret := required "toolExecutor.existingTokenSecret is required when toolExecutor.enabled is true" .Values.toolExecutor.existingTokenSecret }}
+{{- $multiZone := gt (len $zones) 1 }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "kubbiai.executorName" . }}
+  labels:
+    {{- include "kubbiai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tool-executor
+spec:
+  replicas: {{ .Values.toolExecutor.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: tool-executor
+  template:
+    metadata:
+      annotations:
+        kubbiai/rollout-revision: {{ .Values.rolloutRevision | quote }}
+      labels:
+        {{- include "kubbiai.labels" . | nindent 8 }}
+        app.kubernetes.io/component: tool-executor
+    spec:
+      serviceAccountName: {{ include "kubbiai.executorName" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.toolExecutor.nodeSelector }}
+      nodeSelector: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.toolExecutor.tolerations }}
+      tolerations: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.toolExecutor.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: tool-executor
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["kubbiai"]
+          args:
+            - tool-executor
+            - --zone
+            - {{ $zoneArg | quote }}
+            - --platform
+            - {{ $platformUrl | quote }}
+            {{- if $multiZone }}
+            - --token-dir
+            - /run/executor
+            {{- else }}
+            - --token-file
+            - {{ printf "/run/executor/%s" (default "token" .Values.toolExecutor.tokenKey) | quote }}
+            {{- end }}
+            {{- if .Values.toolExecutor.namePrefix }}
+            - --name
+            - {{ .Values.toolExecutor.namePrefix | quote }}
+            {{- end }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          {{- if .Values.tls.secretName }}
+          env:
+            - name: SSL_CERT_FILE
+              value: /run/kubbiai-tls/ca.pem
+            - name: KUBBI_CA_BUNDLE
+              value: /run/kubbiai-tls/ca.pem
+          {{- end }}
+          resources: {{ toYaml .Values.toolExecutor.resources | nindent 12 }}
+          volumeMounts:
+            # Mounted as a directory (never subPath) so rotated zone token Secrets take effect live.
+            - name: executor-token
+              mountPath: /run/executor
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            {{- if .Values.tls.secretName }}
+            - name: tls
+              mountPath: /run/kubbiai-tls
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: executor-token
+          secret:
+            secretName: {{ $tokenSecret }}
+            defaultMode: 0440
+        - name: tmp
+          emptyDir:
+            sizeLimit: {{ .Values.toolExecutor.tmpSizeLimit | quote }}
+        {{- if .Values.tls.secretName }}
+        - name: tls
+          secret:
+            secretName: {{ .Values.tls.secretName }}
+            defaultMode: 0440
+        {{- end }}
+{{- if .Values.toolExecutor.networkPolicy.enabled }}
+---
+# Outbound-only worker: accepts zero ingress and reaches only DNS, the KubbiAI gateway,
+# and explicitly allowed in-zone connector endpoints.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "kubbiai.executorName" . }}
+  labels:
+    {{- include "kubbiai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: tool-executor
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: tool-executor
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    {{- with .Values.toolExecutor.networkPolicy.egress }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+{{- end }}
+{{- end }}

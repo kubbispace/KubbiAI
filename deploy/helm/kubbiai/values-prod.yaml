@@ -1,0 +1,111 @@
+# Example production values for standard Kubernetes (EKS, GKE, AKS, or self-managed clusters).
+# Store real hostnames and secret names in your environment repository or secret manager.
+
+image:
+  repository: ghcr.io/kubbispace/kubbiai
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+api:
+  enabled: true
+  replicas: 2
+  resources:
+    requests:
+      cpu: 250m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+
+oidc:
+  issuer: https://idp.example.com/realms/kubbiai
+  jwksUrl: https://idp.example.com/realms/kubbiai/protocol/openid-connect/certs
+  audience: kubbiai
+  clientId: kubbiai-web
+  subjectClaim: sub
+
+toolGateway:
+  backend: direct
+  policyConfigMap: kubbiai-policy
+  zone: prod-central
+  externalConcurrency: 100
+  externalPerRoute: 20
+  executionTimeoutSeconds: 60
+
+database:
+  existingSecret: kubbiai-database
+  secretKey: KUBBI_DATABASE_URL
+
+migrations:
+  enabled: true
+  mode: helm
+
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/proxy-buffering: "off"
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "360"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "360"
+  hosts:
+    - host: api.kubbiai.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: kubbiai-api-tls
+      hosts:
+        - api.kubbiai.example.com
+
+# Enable `toolExecutor` in each private cluster/zone release (set `api.enabled: false` for
+# remote zone-only deployments).
+toolExecutor:
+  enabled: true
+  replicas: 2
+  zones:
+    - prod-zone-a
+  platformUrl: https://kubbiai.example.com
+  existingTokenSecret: kubbiai-executor-prod-zone-a
+  resources:
+    requests:
+      cpu: 200m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  networkPolicy:
+    enabled: true
+    egress:
+      - ports:
+          - protocol: TCP
+            port: 443
+
+networkPolicy:
+  enabled: true
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              role: gateway
+      ports:
+        - protocol: TCP
+          port: 8080
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 8080
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: kubbiai-postgres
+      ports:
+        - protocol: TCP
+          port: 5432
+    - ports:
+        - protocol: TCP
+          port: 443

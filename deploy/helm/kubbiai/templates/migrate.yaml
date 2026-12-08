@@ -1,0 +1,56 @@
+{{- if and .Values.api.enabled .Values.migrations.enabled }}
+{{- if not (has .Values.migrations.mode (list "helm" "argocd")) }}
+{{- fail "migrations.mode must be helm or argocd" }}
+{{- end }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "kubbiai.fullname" . }}-migrate
+  labels:
+    {{- include "kubbiai.labels" . | nindent 4 }}
+    app.kubernetes.io/component: api
+  annotations:
+    {{- if eq .Values.migrations.mode "argocd" }}
+    argocd.argoproj.io/hook: Sync
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+    {{- else }}
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    {{- end }}
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 180
+  template:
+    metadata:
+      labels:
+        {{- include "kubbiai.labels" . | nindent 8 }}
+        app.kubernetes.io/component: api
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{ toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: migrate
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["migrate"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources: {{ toYaml .Values.api.resources | nindent 12 }}
+          env: {{ include "kubbiai.apiEnv" . | nindent 12 }}
+          volumeMounts: {{ include "kubbiai.apiMounts" . | nindent 12 }}
+      volumes: {{ include "kubbiai.apiVolumes" . | nindent 8 }}
+{{- end }}

@@ -1,0 +1,9 @@
+{
+  "minLines": 8,
+  "minTokens": 80,
+  "threshold": 0.5,
+  "reporters": ["console", "json"],
+  "output": ".local/quality/duplicates",
+  "ignore": ["**/test/**", "**/tests/**", "**/*_test.go"],
+  "absolute": true
+}

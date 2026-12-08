@@ -1,0 +1,18 @@
+# Approved sandbox image for Chat code execution (cluster job pods and local runners).
+# No network access at runtime: all pinned libraries are baked into the image.
+# Build from repository root: docker build -f Dockerfile.sandbox .
+FROM docker.io/library/golang:1.27-trixie AS cli
+WORKDIR /src
+COPY cli/ ./
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /kubbi .
+
+FROM docker.io/library/python:3.14-slim
+COPY --from=cli /kubbi /usr/local/bin/kubbi
+RUN pip install --no-cache-dir \
+        numpy==2.5.5 pandas==3.1.2 matplotlib==3.11.2 scipy==1.18.1 \
+        openpyxl==3.1.5 pyyaml==6.0.4 tabulate==0.10.0 python-dateutil==4.0.0
+# Read-only root at runtime: matplotlib and friends write caches to /tmp.
+ENV MPLCONFIGDIR=/tmp HOME=/tmp PYTHONDONTWRITEBYTECODE=1 MPLBACKEND=Agg
+# 65534 is Debian nobody: matches the unprivileged runner UID.
+USER 65534:65534
+WORKDIR /work

@@ -1,0 +1,15 @@
+image: {repository: ghcr.io/kubbispace/kubbiai, tag: "0.1.0"}
+oidc:
+  issuer: https://idp.example.com/realms/kubbiai
+  jwksUrl: https://idp.example.com/realms/kubbiai/protocol/openid-connect/certs
+  audience: kubbiai
+toolGateway:
+  backend: direct
+  policyConfigMap: kubbiai-policy
+database:
+  existingSecret: kubbiai-database
+toolExecutor:
+  enabled: true
+  zones: ["zone-1", "zone-2"]
+  platformUrl: https://ai.example.com
+  existingTokenSecret: kubbiai-executor-tokens

@@ -1,0 +1,423 @@
+@import "tailwindcss";
+
+/* Theme switch: data-theme on <html> (set before render by main.tsx). */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+/* ---- KubbiAI design tokens. Raw values live here; Tailwind reads them below. ---- */
+:root {
+  color-scheme: light;
+  --bg: #f2f6f9;
+  --surface: #ffffff;
+  --surface-2: #f8fafc;
+  --hover: #eef3f7;
+  --selected: #e3f3fd;
+  --border: #bac0c6;
+  --border-soft: #e1e6eb;
+  --fg: #1a1a1a;
+  --muted: #5e5e5e;
+  /* AA: 5.32:1 on white, 4.90:1 on --bg (was #7a8188, 3.6:1). */
+  --subtle: #656c73;
+  /* Brand blue: focus ring, icons, active bars, large bold text. */
+  --primary: #0897e9;
+  --primary-hover: #0784cc;
+  /* Filled buttons and white-on-blue chips: 4.84:1 with white (brand blue darkened for AA). */
+  --primary-fill: #0577b8;
+  --primary-fill-hover: #05669f;
+  /* Darker shade for small text so links keep 4.5:1 on white and on --bg. */
+  --primary-fg: #0670ad;
+  --primary-soft: #e3f3fd;
+  --yellow: #ffc42f;
+  --yellow-2: #fecd6e;
+  --yellow-fg: #8a6100;
+  /* Status dot "warn": 3:1 against the surfaces (#ffc42f is 1.6:1). */
+  --yellow-dot: #b27300;
+  --yellow-soft: #fff4d6;
+  --green: #47b13d;
+  --green-fg: #2c7325;
+  --green-soft: #e6f5e4;
+  --gray: #5e5e5e;
+  --gray-soft: #eceff2;
+  --critical: #dc3545;
+  --critical-fg: #b02a37;
+  --critical-soft: #fbe5e7;
+  --violet: #6d4bd8;
+  --shadow-card: 0 4px 8px rgba(0, 0, 0, 0.14);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.18);
+  /* Stage glyph hues: one shape per stage, AA (3:1) against the surfaces. */
+  --stage-requisito: #6b7177;
+  --stage-ia: #0670ad;
+  --stage-humano: #b27300;
+  --stage-auto: #4f5b66;
+  --stage-done: #2c8a25;
+  --stage-cancel: #6b7177;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1418;
+  --surface: #171d23;
+  --surface-2: #1d252c;
+  --hover: #222c35;
+  --selected: #11324a;
+  --border: #3a454f;
+  --border-soft: #27313a;
+  --fg: #e9eef2;
+  --muted: #a9b3bd;
+  --subtle: #8a949e;
+  --primary: #2aa6ee;
+  --primary-hover: #49b4f1;
+  --primary-fill: #0670ad;
+  --primary-fill-hover: #0577b8;
+  --primary-fg: #6cc2f4;
+  --primary-soft: #11324a;
+  --yellow: #ffc42f;
+  --yellow-2: #fecd6e;
+  --yellow-fg: #fed27a;
+  --yellow-dot: #fecd6e;
+  --yellow-soft: #3a3014;
+  --green: #5cc451;
+  --green-fg: #8bd883;
+  --green-soft: #1c3519;
+  --gray: #9aa4ad;
+  --gray-soft: #26303a;
+  --critical: #e5525f;
+  --critical-fg: #f19aa2;
+  --critical-soft: #3d1c20;
+  --violet: #a58bff;
+  --shadow-card: 0 4px 8px rgba(0, 0, 0, 0.45);
+  --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.6);
+  --stage-requisito: #9aa4ad;
+  --stage-ia: #6cc2f4;
+  --stage-humano: #fecd6e;
+  --stage-auto: #b4c0cb;
+  --stage-done: #7fd376;
+  --stage-cancel: #9aa4ad;
+}
+
+/* Data viz (dataviz reference palette; validated with validate_palette.js against our surfaces:
+   light #ffffff, dark #171d23). Categorical slots in fixed order; ordinal ramp for ordered bands (CFD). */
+:root {
+  --series-1: #2a78d6;
+  --series-2: #eb6834;
+  /* Categorical slots 3–8 (fixed order; validated adjacent CVD ΔE ≥ 8.4 on #ffffff and #171d23).
+     Light 3, 4 and 5 sit under 3:1: charts using them ship a legend and the table view. */
+  --series-3: #1baf7a;
+  --series-4: #eda100;
+  --series-5: #e87ba4;
+  --series-6: #008300;
+  --series-7: #6250d6;
+  --series-8: #e34948;
+  --viz-gray: #c3c2b7;
+  --ord-1: #86b6ef;
+  --ord-2: #5598e7;
+  --ord-3: #2a78d6;
+  --ord-4: #1c5cab;
+  --ord-5: #104281;
+  --ord-ink-1: #0b0b0b;
+  --ord-ink-2: #0b0b0b;
+  --ord-ink-3: #ffffff;
+  --ord-ink-4: #ffffff;
+  --ord-ink-5: #ffffff;
+}
+
+[data-theme="dark"] {
+  --series-1: #3987e5;
+  --series-2: #d95926;
+  --series-3: #199e70;
+  --series-4: #c98500;
+  --series-5: #d55181;
+  --series-6: #0ca30c;
+  --series-7: #9085e9;
+  --series-8: #e66767;
+  --viz-gray: #5b5a55;
+  --ord-1: #184f95;
+  --ord-2: #256abf;
+  --ord-3: #3987e5;
+  --ord-4: #6da7ec;
+  --ord-5: #9ec5f4;
+  --ord-ink-1: #ffffff;
+  --ord-ink-2: #ffffff;
+  --ord-ink-3: #ffffff;
+  --ord-ink-4: #0b0b0b;
+  --ord-ink-5: #0b0b0b;
+}
+
+@theme inline {
+  --font-sans: "Nunito Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SFMono-Regular", "Cascadia Mono", Consolas, monospace;
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-hover: var(--hover);
+  --color-selected: var(--selected);
+  --color-border: var(--border);
+  --color-border-soft: var(--border-soft);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-fill: var(--primary-fill);
+  --color-primary-fill-hover: var(--primary-fill-hover);
+  --color-yellow-dot: var(--yellow-dot);
+  --color-primary-fg: var(--primary-fg);
+  --color-primary-soft: var(--primary-soft);
+  --color-yellow: var(--yellow);
+  --color-yellow-2: var(--yellow-2);
+  --color-yellow-fg: var(--yellow-fg);
+  --color-yellow-soft: var(--yellow-soft);
+  --color-green: var(--green);
+  --color-green-fg: var(--green-fg);
+  --color-green-soft: var(--green-soft);
+  --color-gray: var(--gray);
+  --color-gray-soft: var(--gray-soft);
+  --color-critical: var(--critical);
+  --color-critical-fg: var(--critical-fg);
+  --color-critical-soft: var(--critical-soft);
+  --color-violet: var(--violet);
+  --color-stage-requisito: var(--stage-requisito);
+  --color-stage-ia: var(--stage-ia);
+  --color-stage-humano: var(--stage-humano);
+  --color-stage-auto: var(--stage-auto);
+  --color-stage-done: var(--stage-done);
+  --color-stage-cancel: var(--stage-cancel);
+
+  --radius-card: 16px;
+  --radius-pill: 40px;
+  --shadow-card: var(--shadow-card);
+  --shadow-pop: var(--shadow-pop);
+
+  /* Running dots (Vibe Kanban, Apache-2.0): three staggered pulses. */
+  --animate-running-dot-1: running-dot 1.4s ease-in-out infinite;
+  --animate-running-dot-2: running-dot 1.4s ease-in-out 0.2s infinite;
+  --animate-running-dot-3: running-dot 1.4s ease-in-out 0.4s infinite;
+  --animate-live: live-pulse 1.6s ease-in-out infinite;
+  --animate-shimmer: shimmer 1.2s ease-in-out infinite;
+
+  @keyframes running-dot {
+    0%,
+    100% {
+      opacity: 0.3;
+    }
+    50% {
+      opacity: 1;
+    }
+  }
+
+  @keyframes live-pulse {
+    0%,
+    100% {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--green) 55%, transparent);
+    }
+    70% {
+      box-shadow: 0 0 0 5px transparent;
+    }
+  }
+
+  @keyframes shimmer {
+    from {
+      background-position: 200% 0;
+    }
+    to {
+      background-position: -200% 0;
+    }
+  }
+}
+
+@layer base {
+  html,
+  body {
+    background: var(--bg);
+    color: var(--fg);
+  }
+
+  body {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+  }
+
+  ::selection {
+    background: color-mix(in srgb, var(--primary) 25%, transparent);
+  }
+
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]) {
+    cursor: pointer;
+  }
+
+  dialog {
+    color: inherit;
+  }
+
+  dialog::backdrop {
+    background: rgba(10, 18, 26, 0.45);
+  }
+
+  dialog[data-variant="peek"]::backdrop {
+    background: transparent;
+  }
+}
+
+@layer components {
+  /* Sanitized Markdown from AI and APIs. */
+  .markdown {
+    font-size: 14px;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  .markdown > :first-child {
+    margin-top: 0;
+  }
+
+  .markdown > :last-child {
+    margin-bottom: 0;
+  }
+
+  .markdown h1,
+  .markdown h2,
+  .markdown h3,
+  .markdown h4 {
+    margin: 18px 0 6px;
+    font-weight: 800;
+    line-height: 1.3;
+  }
+
+  .markdown h1 {
+    font-size: 18px;
+  }
+
+  .markdown h2 {
+    font-size: 16px;
+  }
+
+  .markdown h3 {
+    font-size: 14px;
+  }
+
+  .markdown p,
+  .markdown ul,
+  .markdown ol,
+  .markdown pre,
+  .markdown table,
+  .markdown blockquote {
+    margin: 0 0 10px;
+  }
+
+  .markdown ul {
+    list-style: disc;
+    padding-left: 20px;
+  }
+
+  .markdown ol {
+    list-style: decimal;
+    padding-left: 20px;
+  }
+
+  .markdown li + li {
+    margin-top: 3px;
+  }
+
+  .markdown a {
+    color: var(--primary-fg);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .markdown code {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--gray-soft);
+  }
+
+  .markdown pre {
+    padding: 10px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--border-soft);
+    background: var(--surface-2);
+    overflow-x: auto;
+  }
+
+  .markdown pre code {
+    padding: 0;
+    background: none;
+  }
+
+  .markdown blockquote {
+    padding: 2px 12px;
+    border-left: 3px solid var(--border);
+    color: var(--muted);
+  }
+
+  .markdown table {
+    display: block;
+    overflow-x: auto;
+    border-collapse: collapse;
+  }
+
+  .markdown th,
+  .markdown td {
+    overflow-wrap: break-word;
+    padding: 5px 9px;
+    border: 1px solid var(--border-soft);
+    text-align: left;
+  }
+
+  .markdown hr {
+    border: 0;
+    border-top: 1px solid var(--border-soft);
+    margin: 12px 0;
+  }
+
+  /* Library documents: headings get ids (k-<anchor>) so the outline and search hits can link to them. */
+  .markdown [id^="k-"] {
+    scroll-margin-top: 72px;
+  }
+
+  .markdown .k-target {
+    border-radius: 4px;
+    background: var(--primary-soft);
+    box-shadow: 0 0 0 4px var(--primary-soft);
+  }
+
+  /* cmdk lives inside a native <dialog>; it only sets CSS variables through the CSSOM. */
+  [cmdk-item][data-selected="true"] {
+    background: var(--hover);
+  }
+
+  [cmdk-group-heading] {
+    padding: 8px 12px 4px;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.05em;
+    text-transform: uppercase;
+    color: var(--subtle);
+  }
+}
+
+/* ANSI colours of the read-only terminal (components/Terminal.tsx). */
+@layer components {
+  .ansi-black { color: #5b6672; }
+  .ansi-bright-black { color: #8a96a3; }
+  .ansi-red { color: #ff7b72; }
+  .ansi-green { color: #7ee787; }
+  .ansi-yellow { color: #f2cc60; }
+  .ansi-blue { color: #79c0ff; }
+  .ansi-magenta { color: #d2a8ff; }
+  .ansi-cyan { color: #56d4dd; }
+  .ansi-white { color: #f0f3f6; }
+  .ansi-bold { font-weight: 700; }
+  .ansi-dim { opacity: 0.7; }
+  .ansi-italic { font-style: italic; }
+  .ansi-underline { text-decoration: underline; }
+}

@@ -1,0 +1,21 @@
+ARG BASE_IMAGE=kubbiai:0.1.0
+
+FROM node:26.14.0-trixie-slim AS build
+WORKDIR /agent-service
+COPY agent-service/package*.json ./
+RUN npm ci --ignore-scripts --no-audit --no-fund
+COPY agent-service/tsconfig.json ./
+COPY agent-service/src ./src
+COPY agent-service/knowledge ./knowledge
+RUN npm run build && npm prune --omit=dev --ignore-scripts
+
+FROM ${BASE_IMAGE}
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 libatomic1 \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -o 10001 -g 10001 /var/lib/kubbiai-pi
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
+COPY --from=build /agent-service /app/agent-service
+ENV KUBBI_PI_ENTRY=/app/agent-service/dist/server.js
+USER 10001:10001
+CMD ["pi-runtime"]

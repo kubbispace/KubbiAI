@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" /><title>
+    KubbiAI
+  </title>
+  <link rel="stylesheet" href="/kubbi/pi.css" />
+  <script defer src="/kubbi/marked.js"></script>
+  <script defer src="/kubbi/markdown.js"></script>
+  <script defer src="/kubbi/pi.js"></script>
+  <body>
+    <header>
+      <strong>KubbiAI</strong><span>Incident Investigation</span
+      ><button id="open-board" type="button" hidden>Dashboards</button
+      ><a href="/kubbi">Account &amp; workspaces</a>
+    </header>
+    <main>
+      <aside>
+        <button id="new">New investigation</button>
+        <nav id="sessions" aria-label="Investigations"></nav>
+      </aside>
+      <section>
+        <div id="status" role="status">Loading investigations…</div>
+        <div id="approvals" hidden aria-label="Changes awaiting approval"></div>
+        <article id="messages" aria-live="polite"></article>
+        <form id="compose">
+          <label for="prompt">Message</label
+          ><textarea
+            id="prompt"
+            maxlength="8000"
+            rows="3"
+            placeholder="Describe the incident or request an authorized query"
+            required
+          ></textarea>
+          <div>
+            <button id="send" type="submit">Send</button
+            ><button id="cancel" type="button">Stop</button>
+          </div>
+        </form>
+        <p class="hint">
+          Queries are scoped to this workspace asset. Verify evidence and job IDs.
+        </p>
+      </section>
+      <aside id="board" hidden aria-label="Dashboards">
+        <div>
+          <select id="boards" aria-label="Dashboard"></select
+          ><button id="close-board" type="button">Close</button>
+        </div>
+        <iframe
+          id="board-frame"
+          title="Dashboard"
+          sandbox="allow-scripts"
+          referrerpolicy="no-referrer"
+        ></iframe>
+      </aside>
+    </main>
+  </body>
+</html>

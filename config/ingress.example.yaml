@@ -1,0 +1,51 @@
+# Replace hosts, ingress class and certificate before applying.
+# Both resources assume namespace harness and releases harness / access.
+# Apply the controller's SSE settings according to platform guidance.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: harness-access
+  namespace: harness
+spec:
+  ingressClassName: approved-internal
+  tls:
+    - secretName: harness-tls
+      hosts: [ai.example.invalid, analyst-a.ai.example.invalid, analyst-b.ai.example.invalid]
+  rules:
+    - host: ai.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: access-gateway, port: {number: 8081}}}
+    - host: analyst-a.ai.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: access-gateway, port: {number: 8081}}}
+    - host: analyst-b.ai.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: access-gateway, port: {number: 8081}}}
+---
+# API host: expose only through the approved internal path used by the gateway.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: harness-api
+  namespace: harness
+spec:
+  ingressClassName: approved-internal
+  tls:
+    - secretName: harness-tls
+      hosts: [harness-api.example.invalid]
+  rules:
+    - host: harness-api.example.invalid
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend: {service: {name: harness-api, port: {number: 8080}}}

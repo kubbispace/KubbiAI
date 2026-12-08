@@ -1,0 +1,517 @@
+# ARTEX Security (BaaRai/ARTEX) — Attack Surface Management, Red Team & SOC Host Triage (ADR 0009/0010/0011).
+# - Authenticates via ARTEX's JWT login endpoint (`POST /api/auth/login` -> `token`, Bearer auth).
+# - Polls confirmed & in-progress findings (`GET /api/exploration/findings`) into OCSF Work Items with SLAs,
+#   and also accepts real-time push deliveries from ARTEX's outbound webhook channel (`webhook_secret`).
+# - Exposes Asset Graph, Findings/Lineage, MITM HTTP Traffic Evidence, Tasks, and Intercept Queue reads
+#   immediately to SOC & Red Team agents through the Tool Gateway; all active or mutating actions
+#   (`start_finding_retest`, `update_finding_status`, `create_task`, `control_task`, `decide_intercept`)
+#   declare `write: true` and require explicit human approval before executing.
+id: artex
+version: 1
+name: ARTEX Security
+category: Red Team & ASM
+summary: Attack-surface Asset Graph, evidence-backed vulnerability findings, HTTP traffic receipts, and HITL-governed retests & host verification for SOC and Red Team.
+item_type: incident
+permissions: "ARTEX panel credentials (username `ARTEX` and password). Optional webhook secret for real-time push from ARTEX Notifications -> Webhook."
+
+config:
+  base_url:
+    label: ARTEX Panel URL
+    type: url
+    placeholder: https://artex.internal:8787
+    hint: Base URL of the isolated ARTEX panel service (reachable centrally or through an edge executor).
+  username:
+    label: Username
+    type: string
+    default: ARTEX
+    pattern: "^[A-Za-z0-9._-]{1,64}$"
+    hint: ARTEX login username (defaults to ARTEX).
+  password:
+    label: Password
+    type: secret
+    hint: Panel password encrypted at rest (Fernet); exchanged for a cached Bearer JWT.
+  webhook_secret:
+    label: Webhook secret
+    type: secret
+    required: false
+    hint: Optional shared secret sent in X-Webhook-Secret by ARTEX's outbound Webhook channel for instant finding ingestion.
+
+base_url: "${config.base_url}"
+
+auth:
+  type: login_token
+  token_path: /api/auth/login
+  login_body:
+    username: "${config.username}"
+    password: "${secrets.password}"
+  token_field: token
+  refresh_skew_seconds: 300
+
+http:
+  timeout_seconds: 30
+  retries: 3
+  rate_limit: {header: Retry-After, format: seconds}
+
+schedule:
+  every_seconds: 60
+  lookback_seconds: 120
+  first_run_seconds: 86400
+
+streams:
+  - id: findings
+    request:
+      method: GET
+      path: /api/exploration/findings
+      query:
+        page: "1"
+        limit: "200"
+    paginate: {type: none}
+    records: items
+    cursor: ts
+
+record:
+  key: id
+  version: [status, severity, evidence_version, verification_status]
+
+mapping:
+  uid: id
+  title: {first_of: [name, vulnclass]}
+  desc: {first_of: [summary, evidence]}
+  src_url: {template: "${config.base_url}/findings/${record.id}"}
+  created_time: ts
+  severity_id:
+    path: severity
+    lookup: {info: 1, informational: 1, low: 2, medium: 3, high: 4, critical: 5}
+    ci: true
+    default: 0
+  status: status
+  status_id:
+    path: status
+    lookup:
+      pending: 1
+      in_progress: 2
+      confirmed: 2
+      resolved: 4
+      fixed: 4
+      false_positive: 3
+      ignored: 3
+      duplicate: 3
+      risk_accepted: 3
+    ci: true
+    default: 99
+  rule_name: vulnclass
+  product: {default: ARTEX}
+  device_hostname: assets.0.label
+  observables:
+    - {name: Asset, path: assets.0.label}
+    - {name: Related asset, path: assets.1.label}
+    - {name: Task ID, path: task_id}
+    - {name: Verification, path: verification_status}
+    - {name: PoE level, path: poe_level}
+
+limits:
+  concurrency: {default: 4, min: 1, max: 12}
+  per_user: {default: 2, min: 1, max: 6}
+  per_team: {default: 10, min: 1, max: 50}
+  queue_wait_seconds: {default: 120, min: 10, max: 600}
+  writes_per_device: 1
+signals:
+  backpressure: [429, 503]
+
+actions:
+  # Read actions (SOC incident enrichment, Asset Graph lookup, evidence & governance visibility) ----
+
+  list_assets:
+    label: Query Asset Graph
+    description: Queries ARTEX's Asset Graph (domains, subdomains, IPs, ports, URLs, services) by type, DSL filter, company, or task. Ideal for SOC host/IP exposure triage.
+    params:
+      type:
+        type: string
+        required: false
+        pattern: "^(root_domain|subdomain|ip|port|url|endpoint|service|mobile_app)$"
+        hint: Asset node type (root_domain, subdomain, ip, port, url, endpoint, service).
+      dsl:
+        type: string
+        required: false
+        hint: Optional ARTEX asset search DSL expression (e.g. domain contains 'api' or ip == '10.0.0.9').
+      company_id:
+        type: string
+        required: false
+        pattern: "^[0-9]{1,18}$"
+        hint: Optional company ID scope filter.
+      task_id:
+        type: string
+        required: false
+        pattern: "^[0-9]{1,18}$"
+        hint: Optional task ID filter.
+      limit:
+        type: integer
+        default: 50
+        min: 1
+        max: 200
+        hint: Maximum assets per page (1-200).
+      offset:
+        type: integer
+        default: 0
+        min: 0
+        max: 10000
+        hint: Pagination offset.
+    request:
+      method: GET
+      path: /api/assets
+      query:
+        type: "${params.type}"
+        dsl: "${params.dsl}"
+        company_id: "${params.company_id}"
+        task_id: "${params.task_id}"
+        limit: "${params.limit}"
+        offset: "${params.offset}"
+    result: {keep: [count, total, assets]}
+
+  asset_counts:
+    label: Asset counts by type
+    description: Returns Asset Graph counts grouped by asset type (domains, IPs, ports, URLs, services).
+    params:
+      task_id:
+        type: string
+        required: false
+        pattern: "^[0-9]{1,18}$"
+        hint: Optional task ID to scope counts.
+    request:
+      method: GET
+      path: /api/assets/counts
+      query:
+        task_id: "${params.task_id}"
+
+  list_findings:
+    label: Search vulnerability findings
+    description: Searches ARTEX evidence-backed findings by severity, triage status, vulnerability class, asset scope, task, or keyword.
+    params:
+      severity:
+        type: string
+        required: false
+        pattern: "^(critical|high|medium|low|info)$"
+        hint: Severity filter (critical, high, medium, low, info).
+      status:
+        type: string
+        required: false
+        pattern: "^(pending|in_progress|confirmed|resolved|fixed|false_positive|ignored|duplicate|risk_accepted)$"
+        hint: Triage status filter.
+      vulnclass:
+        type: string
+        required: false
+        hint: Vulnerability class filter (e.g. SSRF, SQLi, IDOR, Misconfiguration).
+      q:
+        type: string
+        required: false
+        hint: Free-text search across finding name, summary, and evidence.
+      asset_scope:
+        type: string
+        required: false
+        hint: Asset hostname, IP, or scope substring to correlate with SOC alerts.
+      task_id:
+        type: string
+        required: false
+        pattern: "^[0-9]{1,18}$"
+        hint: Optional originating task ID.
+      company:
+        type: string
+        required: false
+        pattern: "^[0-9]{1,18}$"
+        hint: Optional company ID filter.
+      page:
+        type: integer
+        default: 1
+        min: 1
+        max: 500
+        hint: Page number (1-based).
+      limit:
+        type: integer
+        default: 20
+        min: 1
+        max: 200
+        hint: Page size (1-200).
+    request:
+      method: GET
+      path: /api/exploration/findings
+      query:
+        severity: "${params.severity}"
+        status: "${params.status}"
+        vulnclass: "${params.vulnclass}"
+        q: "${params.q}"
+        asset_scope: "${params.asset_scope}"
+        task_id: "${params.task_id}"
+        company: "${params.company}"
+        page: "${params.page}"
+        limit: "${params.limit}"
+    result: {keep: [items, total, page, page_size]}
+
+  get_finding:
+    label: Get finding & report detail
+    description: Fetches a single ARTEX finding with full Markdown report, proof-of-evidence level, anchored assets, traffic bindings, and counterevidence.
+    params:
+      finding_id:
+        type: string
+        pattern: "^[0-9]{1,18}$"
+        hint: Numeric ARTEX finding ID.
+    request:
+      method: GET
+      path: "/api/exploration/findings/${params.finding_id}"
+
+  get_finding_lineage:
+    label: Get finding exploration lineage
+    description: Returns the Exploration Graph nodes and edges proving how a finding was discovered and verified.
+    params:
+      finding_id:
+        type: string
+        pattern: "^[0-9]{1,18}$"
+        hint: Numeric ARTEX finding ID.
+    request:
+      method: GET
+      path: "/api/exploration/findings/${params.finding_id}/lineage"
+    result: {keep: [nodes, edges]}
+
+  finding_asset_tree:
+    label: Findings grouped by asset tree
+    description: Returns the hierarchical asset tree carrying matching findings — useful for SOC host impact mapping and AppSec dashboards.
+    params:
+      severity:
+        type: string
+        required: false
+        pattern: "^(critical|high|medium|low|info)$"
+        hint: Optional severity filter.
+      status:
+        type: string
+        required: false
+        pattern: "^(pending|in_progress|confirmed|resolved|fixed|false_positive|ignored|duplicate|risk_accepted)$"
+        hint: Optional status filter.
+      company:
+        type: string
+        required: false
+        pattern: "^[0-9]{1,18}$"
+        hint: Optional company ID filter.
+    request:
+      method: GET
+      path: /api/exploration/findings/asset-tree
+      query:
+        severity: "${params.severity}"
+        status: "${params.status}"
+        company: "${params.company}"
+
+  list_finding_retests:
+    label: List finding retests
+    description: Lists verification retests executed against a finding (post-fix or post-WAF mitigation proof).
+    params:
+      finding_id:
+        type: string
+        pattern: "^[0-9]{1,18}$"
+        hint: Numeric ARTEX finding ID.
+    request:
+      method: GET
+      path: "/api/exploration/findings/${params.finding_id}/retests"
+    result: {keep: [retests]}
+
+  search_traffic:
+    label: Search recorded HTTP traffic
+    description: Searches HTTP exchanges captured by ARTEX's recording MITM proxy by host, method, status, or keyword.
+    params:
+      host:
+        type: string
+        required: false
+        hint: Target hostname or IP filter.
+      q:
+        type: string
+        required: false
+        hint: URL or body substring filter.
+      method:
+        type: string
+        required: false
+        pattern: "^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$"
+        hint: HTTP method filter.
+      status:
+        type: string
+        required: false
+        pattern: "^[1-5][0-9]{2}$"
+        hint: HTTP status code filter (e.g. 200, 403, 500).
+      page:
+        type: integer
+        default: 0
+        min: 0
+        max: 500
+        hint: Page index (0-based).
+      size:
+        type: integer
+        default: 20
+        min: 1
+        max: 100
+        hint: Exchanges per page (1-100).
+    request:
+      method: GET
+      path: /api/traffic
+      query:
+        host: "${params.host}"
+        q: "${params.q}"
+        method: "${params.method}"
+        status: "${params.status}"
+        page: "${params.page}"
+        size: "${params.size}"
+    result: {keep: [enabled, count, total, page, exchanges]}
+
+  get_traffic_exchange:
+    label: Inspect captured HTTP exchange
+    description: Retrieves the raw captured HTTP request/response receipt for a specific traffic exchange ID.
+    params:
+      id:
+        type: string
+        pattern: "^[A-Za-z0-9_.-]{1,128}$"
+        hint: Traffic exchange ID from search_traffic or get_finding traffic_bindings.
+    request:
+      method: GET
+      path: /api/traffic/exchange
+      query:
+        id: "${params.id}"
+    result: {keep: [id, ts, req, resp, stream_count, stream_kind]}
+
+  list_tasks:
+    label: List assessment tasks
+    description: Lists ARTEX Red Team / SOC assessment tasks, statuses, goal progress, and finding totals.
+    params:
+      company:
+        type: string
+        required: false
+        pattern: "^[0-9]{1,18}$"
+        hint: Optional company ID filter.
+    request:
+      method: GET
+      path: /api/tasks
+      query:
+        company: "${params.company}"
+    result: {keep: [tasks, active]}
+
+  get_task_outcome:
+    label: Get task outcome summary
+    description: Retrieves the final or live outcome summary of an ARTEX assessment task.
+    params:
+      task_id:
+        type: string
+        pattern: "^[0-9]{1,18}$"
+        hint: Numeric ARTEX task ID.
+    request:
+      method: GET
+      path: "/api/tasks/${params.task_id}/outcome"
+
+  list_pending_approvals:
+    label: List ARTEX pending intercepts
+    description: Lists ARTEX worker tool calls currently paused awaiting operator intercept approval.
+    request:
+      method: GET
+      path: /api/intercept/pending
+    result: {keep: [pending]}
+
+  # Write actions (always gated by KubbiAI human-in-the-loop approval) ----------------------------
+
+  start_finding_retest:
+    label: Retest finding (post-fix / WAF)
+    description: Starts ARTEX's Retester agent on a specific finding to verify whether a code fix or WAF/firewall mitigation resolved the exposure.
+    write: true
+    params:
+      finding_id:
+        type: string
+        pattern: "^[0-9]{1,18}$"
+        hint: Numeric ARTEX finding ID to retest.
+      notes:
+        type: string
+        default: Retest triggered via KubbiAI after mitigation or code fix.
+        hint: Context notes for the Retester (e.g. PR link, WAF rule ID, staging environment).
+    request:
+      method: POST
+      path: "/api/exploration/findings/${params.finding_id}/retests"
+      body:
+        notes: "${params.notes}"
+
+  update_finding_status:
+    label: Update finding triage status
+    description: Updates an ARTEX finding's triage status (confirmed, fixed, resolved, false_positive, risk_accepted, etc.).
+    write: true
+    params:
+      finding_id:
+        type: string
+        pattern: "^[0-9]{1,18}$"
+        hint: Numeric ARTEX finding ID.
+      status:
+        type: string
+        pattern: "^(pending|in_progress|confirmed|resolved|fixed|false_positive|ignored|duplicate|risk_accepted)$"
+        hint: Target ARTEX triage status.
+    request:
+      method: PATCH
+      path: "/api/exploration/findings/${params.finding_id}"
+      body:
+        status: "${params.status}"
+
+  create_task:
+    label: Create scoped assessment task
+    description: Launches an authorized, target-gated ARTEX assessment task (Red Team engagement or SOC host/CVE exposure check). Always requires human approval.
+    write: true
+    params:
+      name:
+        type: string
+        hint: Short human-readable task name (e.g. 'SOC CVE-2026-XXXX check · zone-3-app-api-09').
+      description:
+        type: string
+        hint: Authorized target scope, hosts/URLs, and rules of engagement.
+      goal:
+        type: string
+        hint: Concrete verification or assessment objective for ARTEX's planner.
+      timeout_seconds:
+        type: integer
+        default: 1800
+        min: 120
+        max: 14400
+        hint: Task execution budget in seconds (120-14400).
+    request:
+      method: POST
+      path: /api/tasks
+      body:
+        name: "${params.name}"
+        description: "${params.description}"
+        goal: "${params.goal}"
+        timeout_seconds: "${params.timeout_seconds}"
+        target_gate: true
+
+  control_task:
+    label: Pause or resume task
+    description: Operational safety brake to pause or resume an ARTEX assessment task.
+    write: true
+    params:
+      task_id:
+        type: string
+        pattern: "^[0-9]{1,18}$"
+        hint: Numeric ARTEX task ID.
+      action:
+        type: string
+        pattern: "^(pause|resume|resume_planning)$"
+        hint: Control action (pause, resume, or resume_planning).
+    request:
+      method: POST
+      path: "/api/tasks/${params.task_id}/control"
+      body:
+        action: "${params.action}"
+
+  decide_intercept:
+    label: Decide ARTEX intercept approval
+    description: Approves (allowed) or rejects (denied) a pending ARTEX worker intercept request through KubbiAI's audited HITL flow.
+    write: true
+    params:
+      pending_id:
+        type: string
+        pattern: "^[0-9]{1,18}$"
+        hint: Pending intercept ID returned by list_pending_approvals.
+      decision:
+        type: string
+        pattern: "^(allowed|denied)$"
+        hint: Intercept decision (allowed or denied).
+    request:
+      method: POST
+      path: "/api/intercept/pending/${params.pending_id}/decide"
+      body:
+        decision: "${params.decision}"

@@ -1,0 +1,112 @@
+name: Quality and Security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: quality-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg19-trixie
+        env:
+          POSTGRES_USER: kubbiai
+          POSTGRES_PASSWORD: kubbiai-test-only
+          POSTGRES_DB: kubbiai_test_ci
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U kubbiai"
+          --health-interval 2s --health-timeout 3s --health-retries 20
+    env:
+      KUBBI_TEST_DATABASE_URL: postgresql+psycopg://kubbiai:kubbiai-test-only@127.0.0.1:5432/kubbiai_test_ci
+      # Server-level URL: the knowledge (pgvector) and filter suites create and drop their own databases.
+      KUBBI_TEST_POSTGRES_URL: postgresql+psycopg://kubbiai:kubbiai-test-only@127.0.0.1:5432/postgres
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.14"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.14.0"
+          cache: npm
+          cache-dependency-path: |
+            agent-service/package-lock.json
+            web/package-lock.json
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.4"
+          cache-dependency-path: cli/go.sum
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: "v4.3.3"
+      - name: Install dependencies and build runtime and SPA
+        run: make setup
+      - name: Run quality gate (lint, workflow-lint, SAST, duplicates, coverage)
+        run: make quality
+      - name: Run Go CLI tests with race detector
+        run: go -C cli test -race ./...
+      - name: Run durable agent runtime tests
+        run: npm --prefix agent-service test
+      - name: Run Web SPA tests
+        run: npm --prefix web test
+      - name: Validate Kubernetes Helm charts
+        run: |
+          helm lint deploy/helm/kubbiai -f config/pi-api.example.yaml
+          helm lint deploy/helm/kubbiai-gateway -f config/pi-access.example.yaml
+          helm template kubbiai deploy/helm/kubbiai -f config/pi-api.example.yaml > /tmp/kubbiai-api.yaml
+          helm template kubbiai-gateway deploy/helm/kubbiai-gateway -f config/pi-access.example.yaml > /tmp/kubbiai-gateway.yaml
+      - name: Cross-compile Windows CLI binary
+        run: GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go -C cli build -trimpath -ldflags "-s -w" -o ../.local/kubbi.exe .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: quality-reports
+          path: .local/quality/
+          include-hidden-files: true
+          retention-days: 14
+
+  dast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13"
+          python-version: "3.14"
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "26.14.0"
+          cache: npm
+          cache-dependency-path: |
+            agent-service/package-lock.json
+            web/package-lock.json
+      - name: Install dependencies and build runtime and SPA
+        run: make setup
+      - name: Run dynamic security analysis (ZAP baseline + HTTP probes)
+        run: make dast
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: dast-reports
+          path: .local/quality/dast/
+          include-hidden-files: true
+          retention-days: 7
